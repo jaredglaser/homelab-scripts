@@ -70,3 +70,17 @@ Two scripts have bats-core suites, both run from the repo root:
 - `bats pve-zfs-large-block-patch/tests/` points the script at a temp directory through its `PVE_ZFS_PATCH_*_OVERRIDE` variables and stubs `dpkg-query` and `logger` on PATH. The script falls back to the real `/usr/share/perl5` path when those variables are empty, so `setup()` confirms `mktemp -d` worked before exporting them.
 
 Before adding tests to other scripts, consider blast radius: scripts that could cause real damage (data loss, network changes, service disruption) are higher priority than easily-recovered ones.
+
+A session that orchestrates this repo with homelab-manager's `orchestrate` skill uses these proof types and commands in place of that skill's.
+
+- `bats`: a named bats test, run with `bats --tap`. A skip is not a pass.
+- `e2e`: the pve end-to-end check against real Proxmox packages in a Debian container.
+- `lab`: the sshl lab, with real SSH hosts in Docker.
+- `ci`: a named job and step.
+- `run`: a command and its output.
+
+Run the pve bats suite as an unprivileged user: `setpriv --reuid 65534 --regid 65534 --clear-groups bats pve-zfs-large-block-patch/tests/`. Root ignores file modes, so permission tests prove nothing.
+
+A check takes its harness (the pve end-to-end check or the sshl lab) from the PR head, else from main, else from the branch that carries it. It records the ref and commit used and never changes the harness to get a pass.
+
+Only one agent uses Docker at a time, and no harness starts its own Docker daemon.
