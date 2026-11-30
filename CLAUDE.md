@@ -70,3 +70,19 @@ Two scripts have bats-core suites, both run from the repo root:
 - `bats pve-zfs-large-block-patch/tests/` points the script at a temp directory through its `PVE_ZFS_PATCH_*_OVERRIDE` variables and stubs `dpkg-query` and `logger` on PATH. The script falls back to the real `/usr/share/perl5` path when those variables are empty, so `setup()` confirms `mktemp -d` worked before exporting them.
 
 Before adding tests to other scripts, consider blast radius: scripts that could cause real damage (data loss, network changes, service disruption) are higher priority than easily-recovered ones.
+
+A session orchestrating this repo with homelab-manager's `orchestrate` skill uses these proof types and commands, not that skill's.
+
+- `bats`: a named test via `bats --tap`. A skip is not a pass. It fails with the change reverted. A must-not-change test passes on head and base.
+- `e2e`: the pve end-to-end check, real Proxmox packages in Debian.
+- `lab`: the sshl lab, sshl against real SSH hosts in Docker, plus one konsole step, screenshotted.
+- `ci`: a named job and step. It stands in for `e2e` or `lab` only if it installs the real package or starts real hosts.
+- `run`: a command and its output. A guard is shown failing on bad input, passing on good.
+
+A run that stubs `ssh`, `nmap`, `dpkg-query` or the package source is a `bats` result. Never build a stand-in harness or fake package. If the real thing is unreachable, the criterion is `not run`, naming what was blocked.
+
+Run the pve bats suite as an unprivileged user: `setpriv --reuid 65534 --regid 65534 --clear-groups bats pve-zfs-large-block-patch/tests/`. Root ignores file modes. The clone must be readable, and `TMPDIR` writable, by uid 65534.
+
+A check takes its harness from the PR head, else main, else the branch carrying it, records the ref and commit, and never changes the harness to pass.
+
+One agent uses Docker at a time. Only the orchestrator starts it. An agent finding it stopped asks. No harness starts its own daemon.
