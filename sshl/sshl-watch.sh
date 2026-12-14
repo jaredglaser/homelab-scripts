@@ -12,7 +12,7 @@ mkdir -p "$STATE_DIR" || exit 1
 exec 8>"$STATE_DIR/watch-$session_name.lock"
 flock -n 8 || exit 0
 
-exec 3< <(exec zellij --session "$session_name" events --type tab_moved --no-initial-state 2>/dev/null)
+exec 3< <(exec zellij --session "$session_name" events --type tab_moved --no-initial-state 2>/dev/null 8>&-)
 events_pid=$!
 trap 'kill "$events_pid" 2>/dev/null' EXIT
 

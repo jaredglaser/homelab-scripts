@@ -32,7 +32,9 @@ popup_ignored() {
     local flag
     flag=$(mktemp)
     rm -f "$flag"
-    trap 'rm -f "$flag"' RETURN
+    _ignored_flag="$flag"
+    trap 'rm -f "$_ignored_flag"' RETURN EXIT
+    trap 'rm -f "$_ignored_flag"; exit 130' INT TERM HUP
 
     local result
     result=$(printf '%s\n' "$fzf_input" \
@@ -56,6 +58,14 @@ popup_ignored() {
         [[ -n "$sip" ]] && unignore["$sip"]=1
     done <<<"$result"
 
+    # Re-read under the lock, since a scan may have changed the list while
+    # fzf was open.
+    if ! lock_cache; then
+        echo "Error: $CACHE_FILE is locked by another sshl step. Try again in a moment." >&2
+        sleep 2.5
+        return 1
+    fi
+    read_ignored
     local -a new_ignored_ips=()
     for ip in "${ignored_ips[@]}"; do
         if [[ -n "${unignore[$ip]:-}" ]]; then
@@ -66,10 +76,12 @@ popup_ignored() {
     done
     ignored_ips=("${new_ignored_ips[@]}")
     if ! write_ignored; then
+        unlock_cache
         echo "Error: failed to write $IGNORED_FILE. No changes saved." >&2
         sleep 2.5
         return 1
     fi
+    unlock_cache
     echo "Un-ignored ${#unignore[@]} host(s)." >&2
     sleep 1.2
 }

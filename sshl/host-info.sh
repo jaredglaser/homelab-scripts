@@ -2,7 +2,8 @@
 # Prints one line of facts about a host for the sshl status bar, such as
 # "pve1 · up 3d14h · updates 7 · 12m".
 #
-#   host-info.sh [-f] --session <name>   the host of the tab you are on in that session
+#   host-info.sh [-f] --tab <ip>   a host tab's status bar
+#   host-info.sh [-f] --pane       the host of the tab holding this pane (Ctrl+b r)
 #   host-info.sh [-f] <user> <ip>
 #
 # Returns at once with cached facts. When they are older than a day (or five
@@ -19,12 +20,16 @@ if [[ "${1:-}" == "-f" ]]; then
 fi
 
 user="" ip="" name=""
-if [[ "${1:-}" == "--session" ]]; then
-    session_name="${2:-}"
-    valid_name "$session_name" || exit 0
-    tab="$(active_tab_id)"
+if [[ "${1:-}" == "--pane" ]]; then
+    session_name="${ZELLIJ_SESSION_NAME:-}"
+    valid_name "$session_name" && [[ "${ZELLIJ_PANE_ID:-}" =~ ^[0-9]+$ ]] || exit 0
+    tab="$(pane_tab_id "$ZELLIJ_PANE_ID")"
     [[ -n "$tab" ]] || exit 0
     ip="$(host_tabs | awk -F'\t' -v t="$tab" '$2 == t {print $3; exit}')"
+    set -- --tab "$ip"
+fi
+if [[ "${1:-}" == "--tab" ]]; then
+    ip="${2:-}"
     # A tab that is not a host's has nothing to show.
     valid_ip "$ip" && [[ -f "$TABS_DIR/$ip/host" ]] || exit 0
     IFS=$'\t' read -r _ user name < "$TABS_DIR/$ip/host" || true

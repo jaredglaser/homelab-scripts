@@ -94,12 +94,18 @@ wait_for_fetch() {
     [ "$(cat "$(info_cache 192.0.2.1)")" = $'?\t?' ]
 }
 
-@test "host-info: --session with no such session prints nothing" {
-    run "$SSHL_SRC/host-info.sh" --session test-homelab
+@test "host-info: --tab or --pane with nothing to read prints nothing" {
+    run "$SSHL_SRC/host-info.sh" --tab 192.0.2.1
     [ "$status" -eq 0 ]
     [ -z "$output" ]
-    run "$SSHL_SRC/host-info.sh" --session 'bad"name'
+    run "$SSHL_SRC/host-info.sh" --tab 'bad"ip'
     [ -z "$output" ]
+    ZELLIJ_SESSION_NAME=test-homelab ZELLIJ_PANE_ID=0 run "$SSHL_SRC/host-info.sh" -f --pane
+    [ "$status" -eq 0 ]
+    [ -z "$output" ]
+    ZELLIJ_SESSION_NAME='bad"name' ZELLIJ_PANE_ID=0 run "$SSHL_SRC/host-info.sh" -f --pane
+    [ -z "$output" ]
+    [ "$(fact_logins)" -eq 0 ]
 }
 
 @test "host-info: a bad address or user never reaches ssh" {

@@ -411,7 +411,10 @@ tab_body_kdl() {
 EOF
 }
 
+# Each tab gets its own bar that names its host. A shared bar would have to
+# ask which tab is active, and with two windows open Zellij marks both.
 status_bar_kdl() {
+    local ip="$1"
     cat <<EOF
         pane size=1 borderless=true {
             plugin location=$(kdl_str "$zjstatus") {
@@ -423,7 +426,7 @@ status_bar_kdl() {
                 mode_tmux     "#[bg=#ffc387,fg=#000000] PREFIX "
                 tab_normal    "#[fg=#6C7086] {name} "
                 tab_active    "#[fg=#ffc387,bold] {name} "
-                command_facts_command    $(kdl_str "$INFO_SCRIPT --session $session_name")
+                command_facts_command    $(kdl_str "$INFO_SCRIPT --tab $ip")
                 command_facts_format     "#[fg=#9399B2] {stdout} "
                 command_facts_interval   "5"
                 command_facts_rendermode "static"
@@ -439,29 +442,25 @@ write_layout() {
     shift
     {
         echo "layout {"
-        echo "    default_tab_template {"
-        echo "        children"
-        status_bar_kdl
-        echo "    }"
         for ip in "$@"; do
             name="$(resolve_hostname "$ip")"
             echo "    tab name=$(kdl_str "$name") {"
             tab_body_kdl "$ip"
+            status_bar_kdl "$ip"
             echo "    }"
         done
         echo "}"
     } > "$dest.tmp.$$" && mv "$dest.tmp.$$" "$dest"
 }
 
-# One tab for a running session. new-tab does not apply default_tab_template,
-# so the status bar is written into the tab itself.
+# One tab for a running session.
 write_tab_layout() {
     local dest="$1" ip="$2"
     {
         echo "layout {"
         echo "    tab {"
         tab_body_kdl "$ip"
-        status_bar_kdl
+        status_bar_kdl "$ip"
         echo "    }"
         echo "}"
     } > "$dest.tmp.$$" && mv "$dest.tmp.$$" "$dest"
@@ -484,7 +483,7 @@ keybinds {
         bind "S" { Run $(kdl_str "$SSHL_SRC_DIR/popup-scan.sh") { floating true; close_on_exit true; name "Scan for hosts"; }; SwitchToMode "Normal"; }
         bind "I" { Run $(kdl_str "$SSHL_SRC_DIR/popup-ignored.sh") { floating true; close_on_exit true; name "Ignored hosts"; }; SwitchToMode "Normal"; }
         bind "H" { Run $(kdl_str "$SSHL_SRC_DIR/host-picker.sh") { floating true; close_on_exit true; name "Jump to host"; }; SwitchToMode "Normal"; }
-        bind "r" { Run $(kdl_str "$INFO_SCRIPT") "-f" "--session" $(kdl_str "$session_name") { background true; }; SwitchToMode "Normal"; }
+        bind "r" { Run $(kdl_str "$INFO_SCRIPT") "-f" "--pane" { floating true; close_on_exit true; name "Refresh facts"; }; SwitchToMode "Normal"; }
     }
 }
 EOF
@@ -528,14 +527,18 @@ tab_id_for_ip() {
 }
 
 # Tab id of the tab the user is on.
-active_tab_id() {
-    { zj action list-tabs --json 2>/dev/null || true; } | awk '
+# The tab holding a pane. Ctrl+b r looks up its own floating pane this way,
+# which finds the tab of the window that pressed the key.
+pane_tab_id() {
+    local pane="$1"
+    { zj action list-panes --all --json 2>/dev/null || true; } | awk -v want="$pane" '
         /\{ *$/ { depth++ }
-        depth == 1 && /"active": *true/ { active = 1 }
-        depth == 1 && /"tab_id":/ { v = $0; gsub(/[^0-9]/, "", v); tid = v }
+        depth == 1 && /"id":/        { v = $0; gsub(/[^0-9]/, "", v); id = v }
+        depth == 1 && /"is_plugin":/ { plugin = ($0 ~ /true/) }
+        depth == 1 && /"tab_id":/    { v = $0; gsub(/[^0-9]/, "", v); tid = v }
         /^ *\},? *$/ {
-            if (depth == 1 && active) { print tid; exit }
-            if (depth == 1) { active = 0; tid = "" }
+            if (depth == 1 && !plugin && id == want && tid != "") { print tid; exit }
+            if (depth == 1) { id = ""; tid = ""; plugin = 0 }
             depth--
         }'
 }

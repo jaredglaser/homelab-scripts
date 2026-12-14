@@ -54,6 +54,7 @@ for p in json.load(sys.stdin):
 @test "sshl: a dragged tab is saved at once and kept by --rebuild (AC5)" {
     needs_zellij
     three_hosts
+    export SSHL_WATCH_POLL_OVERRIDE=1
     start_sshl
     wait_for 5 watcher_running
     sleep 0.5
@@ -67,6 +68,7 @@ for p in json.load(sys.stdin):
 @test "sshl: the watcher ends with the session and leaves no process (AC6)" {
     needs_zellij
     three_hosts
+    export SSHL_WATCH_POLL_OVERRIDE=1
     start_sshl
     wait_for 5 watcher_running
     zellij kill-session "$session_name"
@@ -198,7 +200,7 @@ for p in json.load(sys.stdin):
     [ "$(zellij --session mine action list-tabs | wc -l)" -eq "$mine_tabs" ]
 }
 
-@test "add_host_tab and close_host_tab change one tab and the tab map" {
+@test "add_host_tab and close_host_tab change one tab each" {
     needs_zellij
     seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.2\tfake-host-02'
     start_sshl
@@ -212,16 +214,33 @@ for p in json.load(sys.stdin):
     [ "$(host_tabs | cut -f3 | tr '\n' ' ')" = "192.0.2.1 192.0.2.9 " ]
 }
 
-@test "the status bar shows the facts of the tab you are on" {
+@test "each tab's status bar names its own host" {
     needs_zellij
     seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.2\tfake-host-02'
     start_sshl
-    grep -q "command_facts_command *\"$SSHL_SRC/host-info.sh --session test-homelab\"" "$SSHL_STATE_OVERRIDE/layout.kdl"
+    for ip in 192.0.2.1 192.0.2.2; do
+        [ "$(grep -c "command_facts_command *\"$SSHL_SRC/host-info.sh --tab $ip\"" "$SSHL_STATE_OVERRIDE/layout.kdl")" -eq 1 ]
+    done
+    "$SSHL_SRC/host-info.sh" --tab 192.0.2.2 | grep -q "^fake-host-02"
+    read_cache
+    add_host_tab 192.0.2.9
+    grep -q "command_facts_command *\"$SSHL_SRC/host-info.sh --tab 192.0.2.9\"" "$SSHL_STATE_OVERRIDE/tab-192.0.2.9.kdl"
+}
+
+@test "Ctrl+b r refreshes the host of the tab holding its pane, not the active tab" {
+    needs_zellij
+    seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.2\tfake-host-02'
+    start_sshl
+    grep -q 'bind "r" .*"-f" "--pane"' "$SSHL_STATE_OVERRIDE/config.kdl"
     zj action go-to-tab 2
-    cd /
-    wait_for 5 eval '"$SSHL_SRC/host-info.sh" --session test-homelab | grep -q "^fake-host-02"'
+    ZELLIJ_SESSION_NAME=test-homelab ZELLIJ_PANE_ID=0 run "$SSHL_SRC/host-info.sh" -f --pane
+    [[ "$output" == fake-host-01* ]]
+    wait_for 5 eval 'grep -q "192.0.2.1" "$SSH_LOG"'
+    ZELLIJ_SESSION_NAME=test-homelab ZELLIJ_PANE_ID=2 run "$SSHL_SRC/host-info.sh" -f --pane
+    [[ "$output" == fake-host-02* ]]
+    ZELLIJ_SESSION_NAME=test-homelab ZELLIJ_PANE_ID=99 run "$SSHL_SRC/host-info.sh" -f --pane
+    [ -z "$output" ]
     zj action go-to-tab 1
-    wait_for 5 eval '"$SSHL_SRC/host-info.sh" --session test-homelab | grep -q "^fake-host-01"'
-    zj action new-tab --name mine >/dev/null
-    wait_for 5 eval '[ -z "$("$SSHL_SRC/host-info.sh" --session test-homelab)" ]'
+    zj action new-pane --floating -- sh -c "\"$SSHL_SRC/host-info.sh\" -f --pane > \"$TEST_TMP/pane-out\""
+    wait_for 5 eval 'grep -q "^fake-host-01" "$TEST_TMP/pane-out"'
 }
