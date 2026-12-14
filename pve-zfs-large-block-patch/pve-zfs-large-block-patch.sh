@@ -17,7 +17,8 @@
 set -u
 
 FILE="${PVE_ZFS_PATCH_FILE_OVERRIDE:-/usr/share/perl5/PVE/Storage/ZFSPoolPlugin.pm}"
-BACKUP_DIR="${PVE_ZFS_PATCH_BACKUP_DIR_OVERRIDE:-/var/backups/pve-zfs-L-patch}"
+# The path as the package's md5sums list names it, whatever FILE points at.
+PKG_PATH="usr/share/perl5/PVE/Storage/ZFSPoolPlugin.pm"
 HOOK_FILE="/etc/apt/apt.conf.d/99-pve-zfs-large-block-patch"
 PKG="libpve-storage-perl"
 SELF="$0"
@@ -44,6 +45,12 @@ report_and_exit() {
 fail() { report_and_exit FAILED "$@"; }
 warn() { report_and_exit WARNING "$@"; }
 
+notice() {
+    echo "${prefix} ${YELLOW}NOTICE${RESET} - $1" >&2
+    logger -p daemon.notice -t pve-zfs-L-patch -- "$1" 2>/dev/null || true
+    exit 0
+}
+
 require() {
     local cmd
     for cmd in "$@"; do
@@ -59,7 +66,37 @@ has_pattern() {
     fail "cannot read $FILE (grep exit $rc). Check permissions and disk health."
 }
 
-require grep sed cp mkdir date dpkg-query dpkg
+# Matches a send call that already keeps large blocks, in either spelling.
+has_large_block_send() {
+    local rc
+    grep -E -- "\['zfs', 'send'.*('-[A-Za-z]*L[A-Za-z]*'|'--large-block')" "$FILE" >/dev/null; rc=$?
+    [ "$rc" -le 1 ] && return "$rc"
+    fail "cannot read $FILE (grep exit $rc). Check permissions and disk health."
+}
+
+# True only when the file is byte-for-byte the copy the package shipped.
+# A missing or unreadable md5sums list counts as "cannot tell", not as a match.
+is_package_copy() {
+    local want got
+    want=$(dpkg-query --control-show "$PKG" md5sums 2>/dev/null \
+           | awk -v p="$PKG_PATH" '$2 == p { print $1; exit }') || return 1
+    [ -n "$want" ] || return 1
+    got=$(md5sum < "$FILE") || return 1
+    [ "${got%% *}" = "$want" ]
+}
+
+# Upstream may add a second send call next to the one this script knows.
+warn_if_other_send_lacks_large_block() {
+    local bare
+    bare=$(grep -F -- "['zfs', 'send'" "$FILE" \
+           | grep -Ev -- "'-[A-Za-z]*L[A-Za-z]*'|'--large-block'" | head -1)
+    [ -z "$bare" ] && return 0
+    warn "$FILE has another send call without -L: ${bare#"${bare%%[![:space:]]*}"}" \
+         "$1" \
+         "Replication for >128K recordsize datasets may be broken."
+}
+
+require grep sed awk md5sum dpkg-query dpkg head
 
 pkg_state=""
 pkg_ver=""
@@ -119,38 +156,29 @@ else
 fi
 
 if ! has_pattern "$ORIGINAL_PATTERN"; then
+    if has_large_block_send && is_package_copy; then
+        notice "Proxmox now sends -L in the replication send call, so this patch changed nothing. Check that replication keeps large blocks, then open an issue at https://github.com/jaredglaser/homelab-scripts/issues so the script can be updated or retired."
+    fi
     if has_pattern "$TARGET_PATTERN"; then
+        warn_if_other_send_lacks_large_block "The known send call already had -L, so nothing was patched."
         echo "${prefix} ${GREEN}OK${RESET} - patch already present in $FILE (no changes needed)" >&2
         exit 0
     fi
     warn "$FILE does not contain expected pattern." \
          "Upstream code may have changed. Manual review required." \
          "Searched for: $ORIGINAL_PATTERN" \
+         "The known send call was not found, so nothing was patched." \
          "Replication for >128K recordsize datasets may be broken."
-fi
-
-# Snapshot the file before touching it, because rollback depends on these backups.
-# cp needs -L: -a implies --no-dereference, and the target can be a symlink.
-mkdir -p "$BACKUP_DIR" || fail "cannot create $BACKUP_DIR." \
-                               "Refusing to patch $FILE without a backup."
-backup="${BACKUP_DIR}/ZFSPoolPlugin.pm.prepatch.$(date +%Y%m%d-%H%M%S).$$"
-if ! cp -aL "$FILE" "$backup"; then
-    rm -f "$backup"
-    fail "backup to $backup failed (full or read-only /var?)." \
-         "Refusing to patch $FILE without a backup."
 fi
 
 # Apply the patch. sed -i replaces the path it is given. --follow-symlinks
 # resolves the symlink first.
-if ! sed -i --follow-symlinks "$SED_EXPR" "$FILE"; then
-    fail "sed returned an error while patching $FILE." \
-         "Restore $backup and review manually."
+if ! sed -i --follow-symlinks "$SED_EXPR" "$FILE" \
+   || has_pattern "$ORIGINAL_PATTERN" || ! has_pattern "$TARGET_PATTERN"; then
+    fail "$FILE is not correctly patched. Run apt-get install --reinstall $PKG to restore it, then review manually."
 fi
 
-if has_pattern "$ORIGINAL_PATTERN" || ! has_pattern "$TARGET_PATTERN"; then
-    fail "$FILE is not correctly patched after sed." \
-         "Restore $backup and review manually."
-fi
+warn_if_other_send_lacks_large_block "The known send call was patched to add -L. To undo, run apt-get install --reinstall $PKG."
 
-echo "${prefix} ${YELLOW}APPLIED${RESET} - patched $FILE to add -L flag (backup: $backup)" >&2
+echo "${prefix} ${YELLOW}APPLIED${RESET} - patched $FILE to add -L flag. To undo, run apt-get install --reinstall $PKG." >&2
 exit 0
