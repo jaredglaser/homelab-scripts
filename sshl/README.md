@@ -37,7 +37,7 @@ Day-to-day host management (rescan + add, remove, un-ignore) lives inside the se
 | `Ctrl+b S` | Scan + filter popup. Each row is tagged CURRENT (already a tab) or NEW (just found by the scan). Tick a CURRENT to close its tab and add the IP to `ignored.cache`. Tick a NEW to add a tab for it. Untouched rows are no-ops. Ignored hosts are hidden. |
 | `Ctrl+b I` | Show ignored hosts. Tick to un-ignore (returns them to the next scan as candidates). |
 | `Ctrl+b H` | Fuzzy host picker, jumps to the selected tab |
-| `Ctrl+b r` | Fetch the facts for the host you are on now. The status bar's hint says to right-click the tab for this: that menu comes in the next update. |
+| `Ctrl+b r` | Fetch the facts for the host you are on now. The status bar's hint says to right-click its pane for this: that menu comes in the next update. |
 | Mouse | Click a tab to switch hosts, click a pane to focus it |
 
 `Ctrl+b` is Zellij's tmux mode. sshl passes its own config file to Zellij with `--config`, so these keys exist only in the sshl session. Your other Zellij sessions and your own `~/.config/zellij` are unchanged.
