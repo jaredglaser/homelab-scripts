@@ -147,7 +147,7 @@ if [[ -f "$cache" ]]; then
 fi
 
 if [[ ! "$up_at_fetch" =~ ^[0-9]+$ ]]; then
-    echo "$name: no facts yet. Retrying in 5 minutes, or right-click the tab for Refresh facts."
+    echo "$name: no facts yet. Retrying in 5 minutes, or right-click its pane for Refresh facts."
     exit 0
 fi
 

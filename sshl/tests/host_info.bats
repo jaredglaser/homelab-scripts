@@ -28,7 +28,7 @@ wait_for_fetch() {
 @test "host-info: first look prints w12 and fetches in the background" {
     run "$SSHL_SRC/host-info.sh" testuser 192.0.2.1
     [ "$status" -eq 0 ]
-    [ "$output" = "192.0.2.1: no facts yet. Retrying in 5 minutes, or right-click the tab for Refresh facts." ]
+    [ "$output" = "192.0.2.1: no facts yet. Retrying in 5 minutes, or right-click its pane for Refresh facts." ]
     wait_for_fetch
     [ "$(cat "$(info_cache 192.0.2.1)")" = $'3600\t2' ]
 }
