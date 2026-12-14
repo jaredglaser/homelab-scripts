@@ -250,7 +250,7 @@ load test_helper
         setsid bash -c 'unset _SSHL_LIB; source "$1/sshl-lib.sh"; load_config; scan_subnet' _ "$SSHL_SRC" 2>/dev/null &
         pid=$!
         wait_for 5 test -e "$TMPDIR/nmap-started"
-        [ "$(ls "$TMPDIR" | grep -vc nmap-started)" -eq 2 ]
+        [ "$(find "$TMPDIR" -mindepth 1 -maxdepth 1 ! -name nmap-started | wc -l)" -eq 2 ]
         kill -"$sig" -- "-$pid"
         wait "$pid" || true
         rm -f "$TMPDIR/nmap-started"

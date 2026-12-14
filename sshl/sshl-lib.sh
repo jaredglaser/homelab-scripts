@@ -170,6 +170,7 @@ load_config() {
     # A terminal= that already ends with its exec flag (konsole -e) keeps
     # working when terminal_exec= is not set.
     if ! $terminal_exec_set; then
+        # shellcheck disable=SC2034 # read by sshl after load_config
         case "$terminal" in
             *" -e"|*" -x"|*" --") terminal_exec="" ;;
             *) terminal_exec="-e" ;;
@@ -199,7 +200,9 @@ check_zellij() {
 
 declare -ga ips=()
 declare -gA cached_name=()
+# shellcheck disable=SC2034 # the ignored list is read by the scripts that source this file
 declare -ga ignored_ips=()
+# shellcheck disable=SC2034
 declare -gA ignored_name=()
 
 # Reads a host file into the named array and map. A line that is not an
@@ -550,7 +553,7 @@ save_order_from_session() {
     local -a order=()
     local ip
     while IFS=$'\t' read -r _ _ ip; do
-        valid_ip "$ip" && [[ -z "${seen[$ip]:-}" ]] || continue
+        if ! valid_ip "$ip" || [[ -n "${seen[$ip]:-}" ]]; then continue; fi
         order+=("$ip"); seen["$ip"]=1
     done < <(host_tabs)
     (( ${#order[@]} > 0 )) || return 0

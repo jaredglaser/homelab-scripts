@@ -42,8 +42,8 @@ wait_for_fetch() {
 
 @test "host-info: twenty tabs asking at once make one login (AC2)" {
     export SSH_DELAY=1
-    local i
-    for i in $(seq 1 20); do
+    local _
+    for _ in $(seq 1 20); do
         "$SSHL_SRC/host-info.sh" testuser 192.0.2.1 >/dev/null &
     done
     wait

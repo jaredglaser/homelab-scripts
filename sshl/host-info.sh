@@ -132,7 +132,7 @@ fetch_in_background() {
         line="$(printf '%s\n' "$out" | sed -n 's/^SSHL_INFO\t//p' | head -n1)"
         [[ "$line" =~ ^([0-9]+|\?)$'\t'([0-9]+|\?)$ ]] || line=$'?\t?'
         tmp="$cache.tmp.$$"
-        printf '%s\n' "$line" > "$tmp" && mv "$tmp" "$cache" || rm -f "$tmp"
+        if ! { printf '%s\n' "$line" > "$tmp" && mv "$tmp" "$cache"; }; then rm -f "$tmp"; fi
     ) </dev/null >/dev/null 2>&1 &
     disown 2>/dev/null || true
 }

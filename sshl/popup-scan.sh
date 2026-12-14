@@ -147,6 +147,7 @@ apply_scan_diff() {
         for c in "${ips[@]}"; do [[ "$c" != "$ip" ]] && new_ips+=("$c"); done
         ips=("${new_ips[@]}")
         ignored_ips+=("$ip")
+        # shellcheck disable=SC2034 # write_ignored reads it
         ignored_name["$ip"]="${cached_name[$ip]:-${discovered_name[$ip]:-}}"
         unset 'cached_name[$ip]'
     done
