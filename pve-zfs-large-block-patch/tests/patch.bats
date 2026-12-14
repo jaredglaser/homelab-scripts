@@ -34,22 +34,83 @@ load test_helper
     diff "$FIXTURES/u-patched.pm" "$FILE"
 }
 
-@test "backup is byte-identical to the pre-patch file" {
+@test "APPLIED line says how to undo" {
     seed u.pm
     run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [ "$(backup_count)" -eq 1 ]
-    diff "$FIXTURES/u.pm" "$(only_backup)"
+    [[ "$output" == *"APPLIED - patched $FILE to add -L flag. To undo, run apt-get install --reinstall libpve-storage-perl."* ]]
 }
 
-@test "second run reports OK and creates no second backup" {
+@test "patching replaces the file instead of rewriting it in place" {
+    seed u.pm
+    local before
+    before=$(stat -c %i "$FILE")
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(stat -c %i "$FILE")" != "$before" ]
+}
+
+@test "second run reports OK and writes nothing" {
     seed u.pm
     run "$SCRIPT"
     [ "$status" -eq 0 ]
+    local before
+    before=$(stat -c %i:%Y "$FILE")
     run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"OK"* ]]
-    [ "$(backup_count)" -eq 1 ]
+    [[ "$output" == *"OK - patch already present"* ]]
+    [ "$(stat -c %i:%Y "$FILE")" = "$before" ]
+}
+
+@test "an already patched node with nowhere writable outside the file still reports OK" {
+    # The package shipped the unpatched file, and the patched one is on disk.
+    seed u.pm
+    package_ships_current_file
+    seed u-patched.pm
+    chmod 500 "$PATCH_TMP/root"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK - patch already present"* ]]
+    diff "$FIXTURES/u-patched.pm" "$FILE"
+    [ -z "$(find "$PATCH_TMP" -newer "$FILE" -not -path "$PATCH_TMP/syslog" -not -path "$PATCH_TMP" 2>/dev/null)" ]
+}
+
+@test "Proxmox shipping -L in the known form gives NOTICE and leaves the file alone" {
+    seed u-patched.pm
+    package_ships_current_file
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NOTICE - Proxmox now sends -L in the replication send call, so this patch changed nothing. Check that replication keeps large blocks, then open an issue at https://github.com/jaredglaser/homelab-scripts/issues so the script can be updated or retired."* ]]
+    diff "$FIXTURES/u-patched.pm" "$FILE"
+    grep -q "^daemon.notice Proxmox now sends -L" "$FAKE_SYSLOG"
+}
+
+@test "Proxmox shipping --large-block gives NOTICE too" {
+    printf "my \$cmd = ['zfs', 'send', '-RpvU', '--large-block'];\n" > "$FILE"
+    package_ships_current_file
+    cp "$FILE" "$PATCH_TMP/before"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NOTICE"* ]]
+    diff "$PATCH_TMP/before" "$FILE"
+    grep -q "^daemon.notice " "$FAKE_SYSLOG"
+}
+
+@test "with no md5sums list a file with -L falls back to OK" {
+    seed u-patched.pm
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK - patch already present"* ]]
+    [[ "$output" != *"NOTICE"* ]]
+}
+
+@test "an md5sums list without this file falls back to OK" {
+    seed u-patched.pm
+    export FAKE_MD5SUMS="$PATCH_TMP/md5sums"
+    printf '0123456789abcdef0123456789abcdef  usr/share/perl5/PVE/Storage/Other.pm\n' > "$FAKE_MD5SUMS"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK - patch already present"* ]]
 }
 
 @test "patches repeated call sites on one line" {
@@ -75,7 +136,6 @@ load test_helper
     [ "$status" -eq 0 ]
     [ -L "$FILE" ]
     diff "$FIXTURES/u-patched.pm" "$PATCH_TMP/root/real.pm"
-    diff "$FIXTURES/u.pm" "$(only_backup)"
 }
 
 @test "broken symlink is diagnosed as such" {
@@ -85,27 +145,13 @@ load test_helper
     [[ "$output" == *"broken symlink"* ]]
 }
 
-@test "refuses to patch when the backup directory cannot be created" {
+@test "a sed failure gives the FAILED line with the reinstall step" {
     seed u.pm
-    mkdir -p "$PATCH_TMP/ro"
-    chmod 500 "$PATCH_TMP/ro"
-    export PVE_ZFS_PATCH_BACKUP_DIR_OVERRIDE="$PATCH_TMP/ro/backups"
+    chmod 500 "$PATCH_TMP/root"
     run "$SCRIPT"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"FAILED"* ]]
+    [[ "$output" == *"FAILED - $FILE is not correctly patched. Run apt-get install --reinstall libpve-storage-perl to restore it, then review manually."* ]]
     diff "$FIXTURES/u.pm" "$FILE"
-}
-
-@test "refuses to patch when the backup copy fails, leaving no partial backup" {
-    seed u.pm
-    mkdir -p "$BACKUPS"
-    chmod 500 "$BACKUPS"
-    run "$SCRIPT"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"without a backup"* ]]
-    diff "$FIXTURES/u.pm" "$FILE"
-    chmod 700 "$BACKUPS"
-    [ "$(backup_count)" -eq 0 ]
 }
 
 @test "a target that is not a regular file is named as such" {
@@ -178,13 +224,66 @@ load test_helper
     run "$SCRIPT"
     [ "$status" -eq 1 ]
     [[ "$output" == *"does not contain expected pattern"* ]]
+    [[ "$output" == *"The known send call was not found, so nothing was patched."* ]]
     [ "$(grep -c -- "-w" "$FILE")" -eq 1 ]
+    grep -q "^daemon.err " "$FAKE_SYSLOG"
+}
+
+@test "a second send call without -L warns that the known call was patched" {
+    printf "my \$cmd = ['zfs', 'send', '-RpvU'];\nmy \$other = ['zfs', 'send', '-Rpvw'];\n" > "$FILE"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"WARNING - $FILE has another send call without -L: my \$other = ['zfs', 'send', '-Rpvw'];"* ]]
+    [[ "$output" == *"The known send call was patched to add -L."* ]]
+    grep -qF "['zfs', 'send', '-RpvUL']" "$FILE"
+}
+
+@test "a second send call without -L next to an already patched one says nothing was patched" {
+    printf "my \$cmd = ['zfs', 'send', '-RpvUL'];\nmy \$other = ['zfs', 'send', '-Rpvw'];\n" > "$FILE"
+    cp "$FILE" "$PATCH_TMP/before"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"The known send call already had -L, so nothing was patched."* ]]
+    diff "$PATCH_TMP/before" "$FILE"
+}
+
+@test "-L on one send call but not another is a WARNING, not a NOTICE" {
+    printf "my \$cmd = ['zfs', 'send', '-RpvUL'];\nmy \$other = ['zfs', 'send', '-Rpvw'];\n" > "$FILE"
+    package_ships_current_file
+    cp "$FILE" "$PATCH_TMP/before"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"WARNING"* ]]
+    [[ "$output" != *"NOTICE"* ]]
+    diff "$PATCH_TMP/before" "$FILE"
+    grep -q "^daemon.err " "$FAKE_SYSLOG"
+}
+
+@test "an unknown send call next to one with -L is a WARNING, not a NOTICE" {
+    printf "my \$cmd = ['zfs', 'send', '-Rpv', '-w'];\nmy \$other = ['zfs', 'send', '-RpvwL'];\n" > "$FILE"
+    package_ships_current_file
+    cp "$FILE" "$PATCH_TMP/before"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"does not contain expected pattern"* ]]
+    [[ "$output" != *"NOTICE"* ]]
+    diff "$PATCH_TMP/before" "$FILE"
+    grep -q "^daemon.err " "$FAKE_SYSLOG"
+}
+
+@test "an unknown send call is not mistaken for Proxmox shipping -L" {
+    printf "my \$cmd = ['zfs', 'send', '-Rpv', '-w'];\n" > "$FILE"
+    package_ships_current_file
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"WARNING"* ]]
+    [[ "$output" != *"NOTICE"* ]]
 }
 
 @test "failures reach syslog" {
     run "$SCRIPT"
     [ "$status" -eq 1 ]
-    grep -q "is missing" "$FAKE_SYSLOG"
+    grep -q "^daemon.err .*is missing" "$FAKE_SYSLOG"
 }
 
 @test "successful runs log nothing to syslog" {

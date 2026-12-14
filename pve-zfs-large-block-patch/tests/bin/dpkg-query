@@ -4,6 +4,17 @@
 #   FAKE_PKG_RAW  - emit this verbatim as the whole output
 #   FAKE_PKG_RC   - 1 means dpkg has no record of the package, 2+ means the query broke
 #   FAKE_PKG_STATE / FAKE_PKG_VER - the two fields of a normal answer
+#   FAKE_MD5SUMS  - file served for --control-show PKG md5sums; unset means the
+#                   list is missing, which real dpkg-query reports with exit 2
+if [[ "${1:-}" == --control-show ]]; then
+    if [[ -n "${FAKE_MD5SUMS:-}" ]]; then
+        cat "$FAKE_MD5SUMS"
+        exit
+    fi
+    echo "dpkg-query: error: control file 'md5sums' does not exist" >&2
+    exit 2
+fi
+
 if [[ -n "${FAKE_PKG_RAW:-}" ]]; then
     printf '%s' "$FAKE_PKG_RAW"
     exit "${FAKE_PKG_RC:-0}"

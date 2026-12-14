@@ -11,21 +11,19 @@ setup() {
     mkdir -p "$PATCH_TMP/root"
 
     export PVE_ZFS_PATCH_FILE_OVERRIDE="$PATCH_TMP/root/ZFSPoolPlugin.pm"
-    export PVE_ZFS_PATCH_BACKUP_DIR_OVERRIDE="$PATCH_TMP/backups"
 
     export PATH="$TEST_BIN:$PATH"
     export FAKE_PKG_STATE=installed
     export FAKE_PKG_VER=9.1.5
     export FAKE_SYSLOG="$PATCH_TMP/syslog"
     FILE="$PVE_ZFS_PATCH_FILE_OVERRIDE"
-    BACKUPS="$PVE_ZFS_PATCH_BACKUP_DIR_OVERRIDE"
 }
 
 teardown() {
     # Several tests chmod 000 or 500 to force failure paths, so rm -rf needs help.
     chmod -R u+rwX "$PATCH_TMP" 2>/dev/null || true
     rm -rf "$PATCH_TMP"
-    unset PVE_ZFS_PATCH_FILE_OVERRIDE PVE_ZFS_PATCH_BACKUP_DIR_OVERRIDE FAKE_SYSLOG \
+    unset PVE_ZFS_PATCH_FILE_OVERRIDE FAKE_SYSLOG FAKE_MD5SUMS \
           FAKE_PKG_STATE FAKE_PKG_VER FAKE_PKG_RC FAKE_PKG_RAW
 }
 
@@ -33,10 +31,10 @@ seed() {
     cp "$FIXTURES/$1" "$FILE"
 }
 
-backup_count() {
-    find "$BACKUPS" -maxdepth 1 -name 'ZFSPoolPlugin.pm.prepatch.*' 2>/dev/null | wc -l
-}
-
-only_backup() {
-    find "$BACKUPS" -maxdepth 1 -name 'ZFSPoolPlugin.pm.prepatch.*' 2>/dev/null | head -1
+# Makes the fake package's md5sums list name the current contents of FILE,
+# as if the file on disk were the copy the package shipped.
+package_ships_current_file() {
+    export FAKE_MD5SUMS="$PATCH_TMP/md5sums"
+    printf '%s  usr/share/perl5/PVE/Storage/ZFSPoolPlugin.pm\n' \
+        "$(md5sum < "$FILE" | cut -d' ' -f1)" > "$FAKE_MD5SUMS"
 }
