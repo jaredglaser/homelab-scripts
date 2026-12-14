@@ -2,7 +2,7 @@
 
 Keeps the `-L` (`--large-block`) flag present in Proxmox VE's `zfs send` call inside `/usr/share/perl5/PVE/Storage/ZFSPoolPlugin.pm`. The file ships in `libpve-storage-perl` and upstream sends without `-L` (`-RpvU` since 9.1.3, `-Rpv` before that), so any update of that package overwrites a manually patched copy. This script re-applies the patch automatically from an apt post-invoke hook.
 
-The script is idempotent and writes nothing when the patch is already present. To undo a patch it relies on reinstalling the package, so it keeps no copies of its own. After patching it confirms no unpatched send site remains, so a partial write is caught. If the file is byte for byte the copy the package shipped (checked against the package's own md5sums list) and its send call already keeps large blocks, Proxmox has started shipping `-L` itself: the script reports `NOTICE`, changes nothing and exits 0.
+The script is idempotent and writes nothing when the patch is already present. To undo a patch it relies on reinstalling the package, so it keeps no copies of its own. After patching it confirms no unpatched send site remains, so a partial write is caught. If the file is byte for byte the copy the package shipped (checked against the package's own md5sums list) and every send call in it already keeps large blocks, Proxmox has started shipping `-L` itself: the script reports `NOTICE`, changes nothing and exits 0.
 
 The apt hook discards the exit code by design (see Install), so failures are also sent to syslog. That is a record, not an alarm: nothing alerts on it, but it dates the failure, which re-running the script cannot do. To find out when the patch stopped applying:
 
@@ -65,11 +65,11 @@ Run these on the Proxmox node, as root.
 
    - `OK - patch already present in ... (no changes needed)` if the file is already patched. Exits 0.
    - `APPLIED - patched ... to add -L flag. To undo, run apt-get install --reinstall libpve-storage-perl.` on first run. Exits 0.
-   - `NOTICE - Proxmox now sends -L ...` Proxmox ships -L itself. Exits 0. Check replication, then open an issue so the script can be retired.
+   - `NOTICE - Proxmox now sends -L ...`: Proxmox ships -L itself. Exits 0. Check replication, then open an issue so the script can be retired.
    - `NOT INSTALLED - libpve-storage-perl is absent ...` if the package and the file are both missing. This node has no reason to run the patch, so the message lists the script and the hook file to remove. Exits 0.
    - `WARNING - libpve-storage-perl is <state> but ... is missing` if the package is present but the file is not. `<state>` is the dpkg state, so it reads `installed`, `half-installed`, `unpacked` and so on. Upstream may have moved the file, and replication of >128K recordsize datasets may be silently broken. Exits 1.
-   - `WARNING - ... does not contain expected pattern` or `WARNING - ... has another send call without -L` Upstream changed the send call, or added another one. The message says whether the known call was patched. Exits 1.
-   - `FAILED - ...` for anything the script refuses to act on: an unreadable file, a file sed could not patch, a broken symlink, a target that is not a regular file, or a `dpkg-query` that failed outright. A query reporting the package as absent is not a failure. The file is left untouched. Exits 1.
+   - `WARNING - ... does not contain expected pattern` or `WARNING - ... has another send call without -L`: Upstream changed the send call, or added another one. The message says whether the known call was patched. Exits 1.
+   - `FAILED - ...` for anything the script refuses to act on: an unreadable file, a file sed could not patch, a broken symlink, a target that is not a regular file, or a `dpkg-query` that failed outright. A query reporting the package as absent is not a failure. The file is left untouched, except when sed ran and the result failed its check, where the message says to reinstall the package. Exits 1.
 
 ## Verify the hook re-applies after an update
 

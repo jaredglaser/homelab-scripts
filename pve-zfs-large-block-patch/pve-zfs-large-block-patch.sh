@@ -66,7 +66,6 @@ has_pattern() {
     fail "cannot read $FILE (grep exit $rc). Check permissions and disk health."
 }
 
-# Matches a send call that already keeps large blocks, in either spelling.
 has_large_block_send() {
     local rc
     grep -E -- "\['zfs', 'send'.*('-[A-Za-z]*L[A-Za-z]*'|'--large-block')" "$FILE" >/dev/null; rc=$?
@@ -85,11 +84,15 @@ is_package_copy() {
     [ "${got%% *}" = "$want" ]
 }
 
+first_send_without_large_block() {
+    grep -F -- "['zfs', 'send'" "$FILE" \
+        | grep -Ev -- "'-[A-Za-z]*L[A-Za-z]*'|'--large-block'" | head -1
+}
+
 # Upstream may add a second send call next to the one this script knows.
 warn_if_other_send_lacks_large_block() {
     local bare
-    bare=$(grep -F -- "['zfs', 'send'" "$FILE" \
-           | grep -Ev -- "'-[A-Za-z]*L[A-Za-z]*'|'--large-block'" | head -1)
+    bare=$(first_send_without_large_block)
     [ -z "$bare" ] && return 0
     warn "$FILE has another send call without -L: ${bare#"${bare%%[![:space:]]*}"}" \
          "$1" \
@@ -156,7 +159,7 @@ else
 fi
 
 if ! has_pattern "$ORIGINAL_PATTERN"; then
-    if has_large_block_send && is_package_copy; then
+    if has_large_block_send && [ -z "$(first_send_without_large_block)" ] && is_package_copy; then
         notice "Proxmox now sends -L in the replication send call, so this patch changed nothing. Check that replication keeps large blocks, then open an issue at https://github.com/jaredglaser/homelab-scripts/issues so the script can be updated or retired."
     fi
     if has_pattern "$TARGET_PATTERN"; then

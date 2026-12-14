@@ -63,6 +63,7 @@ load test_helper
 }
 
 @test "an already patched node with nowhere writable outside the file still reports OK" {
+    # The package shipped the unpatched file, and the patched one is on disk.
     seed u.pm
     package_ships_current_file
     seed u-patched.pm
@@ -244,6 +245,30 @@ load test_helper
     [ "$status" -eq 1 ]
     [[ "$output" == *"The known send call already had -L, so nothing was patched."* ]]
     diff "$PATCH_TMP/before" "$FILE"
+}
+
+@test "-L on one send call but not another is a WARNING, not a NOTICE" {
+    printf "my \$cmd = ['zfs', 'send', '-RpvUL'];\nmy \$other = ['zfs', 'send', '-Rpvw'];\n" > "$FILE"
+    package_ships_current_file
+    cp "$FILE" "$PATCH_TMP/before"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"WARNING"* ]]
+    [[ "$output" != *"NOTICE"* ]]
+    diff "$PATCH_TMP/before" "$FILE"
+    grep -q "^daemon.err " "$FAKE_SYSLOG"
+}
+
+@test "an unknown send call next to one with -L is a WARNING, not a NOTICE" {
+    printf "my \$cmd = ['zfs', 'send', '-Rpv', '-w'];\nmy \$other = ['zfs', 'send', '-RpvwL'];\n" > "$FILE"
+    package_ships_current_file
+    cp "$FILE" "$PATCH_TMP/before"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"does not contain expected pattern"* ]]
+    [[ "$output" != *"NOTICE"* ]]
+    diff "$PATCH_TMP/before" "$FILE"
+    grep -q "^daemon.err " "$FAKE_SYSLOG"
 }
 
 @test "an unknown send call is not mistaken for Proxmox shipping -L" {
