@@ -2,82 +2,57 @@ setup() {
     SSHL_SRC="$(cd "$(dirname "${BATS_TEST_FILENAME}")/.." && pwd)"
     TEST_BIN="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)/bin"
 
-    export SSHL_DIR_OVERRIDE
-    SSHL_DIR_OVERRIDE="$(mktemp -d)"
-    # sshl-lib.sh falls back to the real sshl directory and the real homelab
-    # socket when the overrides are empty, which is what a failed mktemp gives.
-    [ -d "$SSHL_DIR_OVERRIDE" ] || { echo "mktemp -d failed" >&2; return 1; }
-    export SSHL_SOCKET_OVERRIDE
-    SSHL_SOCKET_OVERRIDE="sshl-test-$$-${BATS_TEST_NUMBER:-0}"
+    TEST_TMP="$(mktemp -d)"
+    # sshl-lib.sh falls back to the real data and state folders when the
+    # overrides are empty, which is what a failed mktemp gives.
+    [ -d "$TEST_TMP" ] || { echo "mktemp -d failed" >&2; return 1; }
+    export SSHL_DIR_OVERRIDE="$TEST_TMP/data"
+    export SSHL_STATE_OVERRIDE="$TEST_TMP/state"
+    # Each test gets its own Zellij server, so it cannot reach a real session.
+    export ZELLIJ_SOCKET_DIR="$TEST_TMP/sock"
+    export SSH_LOG="$TEST_TMP/ssh-calls"
+    export TERM_LOG="$TEST_TMP/term-calls"
+    export TERM=xterm-256color
+    mkdir -p "$SSHL_DIR_OVERRIDE" "$ZELLIJ_SOCKET_DIR"
+    unset ZELLIJ ZELLIJ_SESSION_NAME
 
-    cat > "$SSHL_DIR_OVERRIDE/config" << 'EOF'
+    cat > "$SSHL_DIR_OVERRIDE/config" << 'CONF'
 subnet=192.0.2.0/24
 session_name=test-homelab
 default_user=testuser
-terminal=false
-left_cmd=sleep 30
-right_cmd=sleep 30
-EOF
-
-    touch "$SSHL_DIR_OVERRIDE/homelab.tmux.conf"
+terminal=fake-term
+left_cmd=sleep 300
+right_cmd=sleep 300
+zjstatus=zellij:compact-bar
+CONF
     : > "$SSHL_DIR_OVERRIDE/ips.cache"
     : > "$SSHL_DIR_OVERRIDE/ignored.cache"
 
-    # Minimal host-info stub so fzf preview doesn't print errors
-    printf '#!/usr/bin/env bash\necho "test"\n' > "$SSHL_DIR_OVERRIDE/host-info.sh"
-    chmod +x "$SSHL_DIR_OVERRIDE/host-info.sh"
-
-    STUB_BIN="$SSHL_DIR_OVERRIDE/stub-bin"
+    STUB_BIN="$TEST_TMP/stub-bin"
     mkdir -p "$STUB_BIN"
-    REAL_TMUX="$(command -v tmux)"
     export PATH="$STUB_BIN:$TEST_BIN:$PATH"
 
     unset _SSHL_LIB
     source "$SSHL_SRC/sshl-lib.sh"
-    # After sourcing: SOCKET=$SSHL_SOCKET_OVERRIDE, TMUX_CMD=(tmux -L "$SOCKET")
+    load_config
 }
 
 teardown() {
-    tmux -L "$SOCKET" kill-server 2>/dev/null || true
-    rm -rf "$SSHL_DIR_OVERRIDE"
-    unset SSHL_DIR_OVERRIDE SSHL_SOCKET_OVERRIDE
+    if command -v zellij &>/dev/null; then
+        zellij kill-all-sessions --yes >/dev/null 2>&1 || true
+        # The watcher ends with its session. Wait so no test leaves one behind.
+        local _
+        for _ in {1..30}; do
+            pgrep -f "sshl-watch.sh $session_name\$" >/dev/null || break
+            sleep 0.1
+        done
+    fi
+    rm -rf "$TEST_TMP"
 }
 
-# Poll capture-pane until pattern appears or timeout expires.
-wait_for_pane_content() {
-    local pane="$1" pattern="$2" timeout="${3:-5}"
-    local i
-    for i in $(seq 1 $(( timeout * 10 ))); do
-        tmux -L "$SOCKET" capture-pane -t "$pane" -p 2>/dev/null | grep -q "$pattern" && return 0
-        sleep 0.1
-    done
-    echo "Timeout waiting for pane content matching: $pattern" >&2
-    return 1
-}
-
-# Wait for a pane to disappear (its process exited and tmux removed it).
-wait_for_pane_gone() {
-    local pane="$1" timeout="${2:-10}"
-    local i
-    for i in $(seq 1 $(( timeout * 10 ))); do
-        tmux -L "$SOCKET" list-panes -a -F '#{pane_id}' 2>/dev/null | grep -qF "$pane" || return 0
-        sleep 0.1
-    done
-    echo "Timeout waiting for pane $pane to disappear" >&2
-    return 1
-}
-
-# Poll window count for session_name until it matches expected, or timeout.
-wait_for_window_count() {
-    local expected="$1" timeout="${2:-10}"
-    local i count
-    for i in $(seq 1 $(( timeout * 10 ))); do
-        count=$(tmux -L "$SOCKET" list-windows -t "=$session_name" 2>/dev/null | wc -l) || true
-        [[ "$count" -eq "$expected" ]] && return 0
-        sleep 0.1
-    done
-    echo "Timeout waiting for window count: expected $expected, got $count" >&2
-    return 1
+# Skips an end-to-end test when no Zellij 0.46 or newer is installed.
+needs_zellij() {
+    check_zellij 2>/dev/null || skip "needs Zellij 0.46 or newer"
 }
 
 # Write an executable stub that shadows a command for the current test only.
@@ -89,32 +64,35 @@ stub_cmd() {
     hash -r
 }
 
-# Shadow tmux with a shim that fails split-window for one host, so
-# add_window gives up on that host after its window already exists.
-fail_split_for_host() {
-    stub_cmd tmux "if [[ \" \$* \" == *' split-window '* && \" \$* \" == *' HOST_IP=$1 '* ]]; then
-    echo 'simulated split-window failure' >&2
-    exit 1
-fi
-exec '$REAL_TMUX' \"\$@\""
+add_config() {
+    printf '%s\n' "$@" >> "$SSHL_DIR_OVERRIDE/config"
 }
 
-# Attach a real client to session_name through a grouped session, the way
-# sshl's attach command does, and wait until tmux reports it attached.
-attach_grouped_client() {
-    TERM=xterm-256color script -qfc "tmux -L '$SOCKET' new-session -t '$session_name'" /dev/null \
-        >/dev/null 2>&1 3>&- &
-    local i
-    for i in $(seq 1 100); do
-        tmux -L "$SOCKET" list-sessions -F '#{session_group} #{session_attached}' 2>/dev/null \
-            | grep -qx "$session_name 1" && return 0
+seed_cache() {
+    printf '%s\n' "$@" > "$SSHL_DIR_OVERRIDE/ips.cache"
+}
+
+# Runs load_config in a fresh shell, so a refused config cannot end the test.
+run_load_config() {
+    run bash -c 'unset _SSHL_LIB; source "$1/sshl-lib.sh"; load_config' _ "$SSHL_SRC"
+}
+
+# Host names of the live session's tabs, in tab order, space separated.
+live_tab_names() {
+    zj action list-tabs 2>/dev/null | awk 'NR > 1 {print $2 "\t" $3}' | sort -n | cut -f2 | tr '\n' ' '
+}
+
+wait_for() {
+    local timeout="$1" _
+    shift
+    for _ in $(seq 1 $(( timeout * 10 ))); do
+        "$@" && return 0
         sleep 0.1
     done
-    echo "Timeout waiting for a grouped client on $session_name" >&2
+    echo "Timeout waiting for: $*" >&2
     return 1
 }
 
-# @host_ip of each window in session_name, in index order, space separated.
-live_order() {
-    tmux -L "$SOCKET" list-windows -t "=$session_name" -F '#{@host_ip}' | grep . | tr '\n' ' '
+cache_order() {
+    cut -f1 "$SSHL_DIR_OVERRIDE/ips.cache" | tr '\n' ' '
 }

@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SSHL_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
-
 rebuild=false
 for arg in "$@"; do
     case "$arg" in
@@ -10,17 +8,19 @@ for arg in "$@"; do
         -h|--help)
             cat <<EOF
 Usage: $(basename "$0") [options]
-  -R, --rebuild    Nuke the tmux server and rebuild windows from cache.
+  -R, --rebuild    End the Zellij session and rebuild its tabs from the cache.
   -h, --help       Show this help.
 
-With no flags: bootstrap a new session (scan + filter on first run) or
-attach a grouped view to the existing session.
+With no flags: start the session (scan + pick on first run) or open
+another window on the running session.
 
-Inside the session, use these key bindings to manage hosts:
-  prefix S    Scan + add or remove hosts (popup)
-  prefix O    Reorder windows (popup)
-  prefix I    Show ignored hosts to un-ignore (popup)
-  prefix H    Fuzzy jump to a host
+Inside the session:
+  Drag a tab       Move a host. The new order is saved at once.
+  Enter            In a pane whose ssh has exited, reconnect it.
+  Ctrl+b S         Scan + add or remove hosts
+  Ctrl+b I         Show ignored hosts to un-ignore
+  Ctrl+b H         Jump to a host
+  Ctrl+b r         Refresh the facts for the host you are on
 EOF
             exit 0 ;;
         *) echo "Unknown argument: $arg" >&2; exit 1 ;;
@@ -29,72 +29,91 @@ done
 
 source "$(dirname "${BASH_SOURCE[0]}")/sshl-lib.sh"
 
-read_cache
-read_ignored
+check_zellij || exit 1
+load_config
+require flock
+require setsid
 
-built=false
+if [[ "${ZELLIJ_SESSION_NAME:-}" == "$session_name" ]]; then
+    echo "You are already inside the sshl session '$session_name'. Open a new terminal to start another view."
+    exit 0
+fi
+
+mkdir -p "$STATE_DIR" || { echo "Error: cannot create $STATE_DIR. Check its permissions." >&2; exit 1; }
+
+# One sshl run per session at a time, so two quick runs cannot both create it.
+exec 9>"$STATE_DIR/sshl-$session_name.lock"
+flock -w 30 9 || { echo "Error: another sshl run for '$session_name' is still starting. Try again in a moment." >&2; exit 1; }
+
+read_cache
+
+create=false
 if $rebuild; then
     if [[ ${#ips[@]} -eq 0 ]]; then
         echo "Error: no cache to rebuild from. Run sshl with no args to bootstrap." >&2
         exit 1
     fi
-    build_session
-    built=true
-elif ! session_is_healthy; then
+    save_order_from_session
+    read_cache
+    stop_session
+    create=true
+elif ! session_exists; then
     if [[ ${#ips[@]} -eq 0 ]]; then
-        # First-run bootstrap: scan, run filter popup in current shell,
-        # then build session from selection.
         echo "No cached hosts. Running scan + filter to bootstrap..." >&2
-        "${SSHL_DIR}/popup-scan.sh"
+        "${SSHL_SRC_DIR}/popup-scan.sh" 9>&-
         read_cache
-        # popup-scan.sh already printed why nothing was applied (cancelled,
-        # nothing to show, no selection, write failure). Exit quietly
-        # rather than tacking on a generic catch-all message.
-        if [[ ${#ips[@]} -eq 0 ]]; then
-            exit 0
-        fi
-        build_session
-        built=true
-    else
-        build_session
-        built=true
+        # popup-scan.sh already printed why nothing was applied.
+        [[ ${#ips[@]} -eq 0 ]] && exit 0
+    fi
+    create=true
+fi
+
+if $create; then
+    prepare_build
+    attach_cmd=(zellij --config "$STATE_DIR/config.kdl" --layout "$STATE_DIR/layout.kdl"
+                options --session-name "$session_name")
+else
+    write_zellij_config "$STATE_DIR/config.kdl"
+    attach_cmd=(zellij --config "$STATE_DIR/config.kdl" attach "$session_name")
+    echo "Reusing existing session '$session_name' (use --rebuild to recreate)."
+fi
+
+# Warm the facts cache so the first look at each tab hits a fresh entry.
+# host-info.sh returns at once and fetches in the background.
+for ip in "${ips[@]}"; do
+    "$INFO_SCRIPT" "${host_user[$ip]:-$default_user}" "$ip" >/dev/null 2>&1 9>&- || true
+done
+
+read -ra term_words <<< "$terminal"
+read -ra exec_words <<< "$terminal_exec"
+term_log="$STATE_DIR/terminal.log"
+# Started from inside another Zellij session, these would make Zellij open
+# the hosts as tabs of that session.
+setsid env -u ZELLIJ -u ZELLIJ_SESSION_NAME -u ZELLIJ_PANE_ID \
+    "${term_words[@]}" "${exec_words[@]}" "${attach_cmd[@]}" </dev/null >"$term_log" 2>&1 9>&- &
+term_pid=$!
+
+# Most terminals keep running while their window is open. One that exits
+# within the first moments with an error never showed the session.
+for _ in {1..15}; do
+    kill -0 "$term_pid" 2>/dev/null || break
+    sleep 0.1
+done
+if ! kill -0 "$term_pid" 2>/dev/null; then
+    term_status=0
+    wait "$term_pid" || term_status=$?
+    if (( term_status != 0 )); then
+        echo "Error: the terminal command '$terminal' exited with status $term_status. Its output is in $term_log. Check the terminal= line in $CONFIG_FILE." >&2
+        exit 1
     fi
 fi
+disown "$term_pid" 2>/dev/null || true
 
-# Warm host-info cache so window switches hit a fresh entry. The
-# 24h TTL in host-info.sh means most calls return cached data,
-# but cold-cache entries SSH the host and run apt-get update.
-# Backgrounding lets the user attach without waiting on those.
-echo "Warming host-info cache for ${#ips[@]} host(s) in background..." >&2
-for ip in "${ips[@]}"; do
-    u="${host_user[$ip]:-$default_user}"
-    "$INFO_SCRIPT" "$u" "$ip" >/dev/null 2>&1 &
-done
-disown -a 2>/dev/null || true
-
-# Reload conf so edits to homelab.tmux.conf take effect without --rebuild.
-"${TMUX_CMD[@]}" source-file "$TMUX_CONF" 2>/dev/null || true
-
-# Refresh the global env each run. New popups spawn fresh shells that
-# inherit this env, so the popup bindings find $SSHL_DIR / $SSHL_BIN
-# even on sessions built by an older sshl that never set them.
-session_exists && set_session_env
-
-$built || echo "Reusing existing session '$session_name' (use --rebuild to recreate)."
-
-# Grouped attach: a new session sharing the base session's windows but
-# with its own focus. destroy-unattached cleans up when the konsole
-# closes.
-attach_cmd=("${TMUX_CMD[@]}" new-session -t "$session_name" \;
-            set-option destroy-unattached on)
-
-if [[ -n "${TMUX:-}" ]]; then
-    echo "Already inside a tmux session (different server)."
-    echo "Run from a fresh terminal, or: tmux -L $SOCKET new-session -t $session_name"
-elif command -v "$terminal" &>/dev/null; then
-    "$terminal" -e "${attach_cmd[@]}" &
-    disown
-else
-    echo "Terminal '$terminal' not found; attaching in current shell." >&2
-    "${attach_cmd[@]}"
+if $create; then
+    if ! wait_for_session; then
+        echo "Error: the session '$session_name' did not start. The terminal's output is in $term_log." >&2
+        exit 1
+    fi
+    wait_for_tab_count "${#ips[@]}" || true
 fi
+start_watcher

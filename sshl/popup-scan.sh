@@ -2,17 +2,18 @@
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/sshl-lib.sh"
+load_config
 
 # Run nmap, present a multi-select fzf where each row carries an
-# explicit action tag: CURRENT (already a window) or NEW (just found).
+# explicit action tag: CURRENT (already a tab) or NEW (just found).
 # Ticking acts on the row in the obvious way:
-#   tick CURRENT → kill window + add to ignored
-#   tick NEW     → add window + cache it
+#   tick CURRENT → close its tab + add to ignored
+#   tick NEW     → add a tab + cache it
 #   untouched    → no-op
 #
 # This avoids relying on fzf's preselect (which is unreliable across
 # many entries and can silently leave the diff thinking "nothing was
-# kept", killing every window and destroying the session).
+# kept", closing every tab and ending the session).
 popup_scan() {
     require fzf
     require nmap
@@ -71,7 +72,10 @@ popup_scan() {
     local flag
     flag=$(mktemp)
     rm -f "$flag"
-    trap 'rm -f "$flag"' RETURN
+    # Global, so the signal traps can still name it after the function returns.
+    _scan_flag="$flag"
+    trap 'rm -f "$_scan_flag"' RETURN EXIT
+    trap 'rm -f "$_scan_flag"; exit 130' INT TERM HUP
 
     local result
     result=$(printf '%s\n' "$fzf_input" \
@@ -113,14 +117,23 @@ apply_scan_diff() {
         return 0
     fi
 
+    # Read the cache again under its lock, so a tab dragged while the
+    # picker was open keeps its new place.
+    if ! lock_cache; then
+        echo "Error: $CACHE_FILE is locked by another sshl step. Try again in a moment." >&2
+        return 1
+    fi
+    read_cache
+    read_ignored
+
     # Safety net: don't let the apply leave zero hosts. The session
-    # dies when its last window is killed, taking the konsole with
-    # it. If the user really wants a clean slate, --rebuild does it
-    # explicitly.
+    # ends when its last tab closes, taking every window with it. If
+    # the user really wants a clean slate, --rebuild does it explicitly.
     local final_count=$(( ${#ips[@]} - ${#_to_remove[@]} + ${#_to_add[@]} ))
     if (( final_count <= 0 )); then
         echo "Refusing: would leave zero hosts (session would self-destruct)." >&2
         echo "Use 'sshl --rebuild' if you really want to start over." >&2
+        unlock_cache
         sleep 2.5
         return 0
     fi
@@ -128,7 +141,7 @@ apply_scan_diff() {
     local ip c
 
     # Mutate in-memory state to the target shape (cache mirror, no
-    # live tmux yet).
+    # live session changes yet).
     for ip in "${_to_remove[@]}"; do
         local -a new_ips=()
         for c in "${ips[@]}"; do [[ "$c" != "$ip" ]] && new_ips+=("$c"); done
@@ -142,46 +155,44 @@ apply_scan_diff() {
         cached_name["$ip"]="${discovered_name[$ip]:-}"
     done
 
-    # Persist before touching live tmux. A failure here leaves the
-    # session unchanged, so the user can retry without rebuilding.
-    # The reverse ordering risks a divergence where live tmux is
-    # ahead of the on-disk cache (no recovery path other than manual
-    # --rebuild from a stale cache).
+    # Persist before touching the live session. A failure here leaves
+    # the session unchanged, so the user can retry without rebuilding.
     if ! write_cache; then
+        unlock_cache
         echo "Error: failed to write $CACHE_FILE. Live session unchanged." >&2
         return 1
     fi
     if ! write_ignored; then
+        unlock_cache
         echo "Error: failed to write $IGNORED_FILE. Cache updated, live session unchanged." >&2
         echo "Run 'sshl --rebuild' to restore a consistent state." >&2
         return 1
     fi
+    unlock_cache
 
-    # Live tmux changes. Failures are recoverable via 'sshl --rebuild'
+    # Live session changes. Failures are recoverable via 'sshl --rebuild'
     # since the cache is now authoritative.
     local has_session=0
-    local -a no_window=()
+    local -a no_tab=()
     session_exists && has_session=1
     if (( has_session )); then
-        # Remove first so freed slots don't leave stale tabs visible
-        # while the new ones spawn.
+        mkdir -p "$TABS_DIR"
         for ip in "${_to_remove[@]}"; do
-            kill_host_window "$ip"
+            close_host_tab "$ip"
         done
         for ip in "${_to_add[@]}"; do
-            add_window "$ip" || no_window+=("$ip")
+            add_host_tab "$ip" || no_tab+=("$ip")
         done
     fi
 
-    refresh_session_options
     echo "Added ${#_to_add[@]}, removed ${#_to_remove[@]}." >&2
-    if (( ${#no_window[@]} > 0 )); then
-        echo "No window for ${#no_window[@]} host(s): $(format_host_list "${no_window[@]}")." >&2
+    if (( ${#no_tab[@]} > 0 )); then
+        echo "No tab for ${#no_tab[@]} host(s): $(format_host_list "${no_tab[@]}")." >&2
         echo "They are saved in the cache. Fix the cause above and run 'sshl --rebuild' to retry." >&2
     fi
     # Brief pause so the message is visible before the popup closes.
     if (( has_session )); then
-        if (( ${#no_window[@]} > 0 )); then sleep 2.5; else sleep 1.2; fi
+        if (( ${#no_tab[@]} > 0 )); then sleep 2.5; else sleep 1.2; fi
     fi
 }
 

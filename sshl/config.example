@@ -1,31 +1,39 @@
 # sshl config
 
-# Subnet to scan for live hosts (CIDR notation)
+# Subnet to scan for live hosts: an address, address/prefix (10.1.0.0/16),
+# or nmap octet ranges (10.1.0-3.1-254)
 subnet=10.1.0.0/16
 
-# Tmux session name
+# Zellij session name
 session_name=homelab
 
-# Terminal emulator to launch (KDE default)
+# Terminal emulator to launch (KDE default), and the flag it takes before
+# the command to run. Leave terminal_exec= empty for a terminal that takes
+# the command with no flag.
 terminal=konsole
+terminal_exec=-e
 
 # Default SSH username (used when no per-host override)
 default_user=root
 
-# Default commands run in each window.
+# Default commands run in each tab's two panes.
 # Substitutions: {ip} {user} {hostname}
 # NOTE: the right pane must SSH too. A bare `htop` would run locally.
 # `ssh -t` allocates a pseudo-TTY which interactive TUIs like htop need.
 left_cmd=ssh {user}@{ip}
 right_cmd=ssh -t {user}@{ip} htop
 
-# Pane layout applied to each host window.
-# Options: even-horizontal | even-vertical | main-horizontal | main-vertical | tiled
-layout=even-horizontal
+# How each tab splits its two panes: side-by-side | stacked
+layout=side-by-side
+
+# The status bar plugin. sshl uses zjstatus v0.25.0 from its release page.
+# To run a copy you downloaded yourself, use a file: path, for example
+# zjstatus=file:/home/you/.local/share/zellij/zjstatus.wasm
+# zjstatus=https://github.com/dj95/zjstatus/releases/download/v0.25.0/zjstatus.wasm
 
 # Per-host overrides (optional). Keys:
 #   host.<ip>.user       override SSH username
-#   host.<ip>.name       override tab name (otherwise reverse DNS, then IP)
+#   host.<ip>.name       override tab name (otherwise ssh hostname, then reverse DNS, then IP)
 #   host.<ip>.left_cmd   override left-pane command for this host
 #   host.<ip>.right_cmd  override right-pane command for this host
 #

@@ -2,9 +2,10 @@
 set -euo pipefail
 
 source "$(dirname "${BASH_SOURCE[0]}")/sshl-lib.sh"
+load_config
 
 # fzf multi-select over ignored.cache. Tick = un-ignore (returns the
-# IP to scan-candidate status). No window added immediately.
+# IP to scan-candidate status). No tab added immediately.
 popup_ignored() {
     require fzf
     read_ignored
