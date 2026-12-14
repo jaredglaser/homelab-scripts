@@ -40,6 +40,7 @@ Day-to-day host management (rescan + add, remove, un-ignore) lives inside the se
 | `Ctrl+b R` | Reconnects the host you are on: runs again each of its panes whose command exited. |
 | `Ctrl+b r` | Fetches the facts for the host you are on now. |
 | Right-click a pane | The menu starts with Reconnect host and Refresh facts for that pane's host, then Scan for hosts, Ignored hosts and Jump to host. |
+| Right-click the bar | Scan for hosts, Ignored hosts and Jump to host, with Zellij's own bars only. zjstatus v0.25.0 opens no menu, so with the default bar use a pane's menu. |
 | Mouse | Click a tab to switch hosts, click a pane to focus it. |
 
 When a host's ssh exits, a notice in the top right corner names it for 10 seconds, also when its tab is not the one you are looking at.

@@ -43,6 +43,18 @@ fake_tabs() {
     host_tabs() { local i; for i in "${!TAB_IPS[@]}"; do printf '%s\t%s\t%s\n' "$i" "$i" "${TAB_IPS[$i]}"; done; }
 }
 
+# Right-clicks column 30 of a screen row and prints what Zellij drew after it,
+# with the color codes taken out.
+right_click_row() {
+    local before
+    before=$(stat -c %s "$FAKE_TERM_OUT")
+    type_keys "\033[<2;30;$1M\033[<2;30;$1m"
+    sleep 2
+    tail -c +"$((before + 1))" "$FAKE_TERM_OUT" | sed 's/\x1b\[[0-9;?]*[a-zA-Z]//g'
+    type_keys '\033'
+    sleep 1
+}
+
 floating_pane_count() {
     zj action list-panes --all --json | grep -c '"is_floating": true'
 }
@@ -179,6 +191,25 @@ floating_pane_count() {
     grep -q 'bind "R" .*popup-reconnect.sh' "$TEST_TMP/config.kdl"
     grep -q 'bind "H" .*popup-jump.sh' "$TEST_TMP/config.kdl"
     zellij --config "$TEST_TMP/config.kdl" setup --check 2>&1 | grep -q 'CONFIG FILE\]: Well defined'
+}
+
+@test "right-clicking a host pane opens its menu, and right-clicking the bar opens the bar menu" {
+    needs_zellij
+    seed_cache $'192.0.2.1\tfake-host-01'
+    with_keyboard
+    export FAKE_TERM_OUT="$TEST_TMP/screen"
+    start_sshl
+    wait_for 10 eval '[ "$(live_tab_names)" = "fake-host-01 " ]'
+    sleep 2
+    right_click_row 15 > "$TEST_TMP/pane-menu"
+    for label in "Reconnect host" "Refresh facts" "Scan for hosts" "Ignored hosts" "Jump to host"; do
+        grep -q "$label" "$TEST_TMP/pane-menu"
+    done
+    right_click_row 30 > "$TEST_TMP/bar-menu"
+    for label in "Scan for hosts" "Ignored hosts" "Jump to host"; do
+        grep -q "$label" "$TEST_TMP/bar-menu"
+    done
+    ! grep -q "Reconnect host" "$TEST_TMP/bar-menu"
 }
 
 @test "jump: picking a host goes to its tab" {

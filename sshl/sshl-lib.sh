@@ -514,6 +514,7 @@ context_menu {
         item "Jump to host" before="Paste" { $(sshl_run_kdl popup-jump.sh "Jump to host"); }
         separator before="Paste"
     }
+    // Only a bar plugin that asks Zellij for it opens this menu. zjstatus 0.25 does not.
     bar {
         item "Scan for hosts" before="New tab" { $(sshl_run_kdl popup-scan.sh "Scan for hosts"); }
         item "Ignored hosts" before="New tab" { $(sshl_run_kdl popup-ignored.sh "Ignored hosts"); }
