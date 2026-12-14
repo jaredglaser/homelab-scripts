@@ -21,7 +21,7 @@ popup_jump() {
     (( rc == 0 )) || return 0
     # The id was read just now, and two hosts can share a short hostname,
     # so the tab is named by id, not by name.
-    [[ "$pick" =~ ^[0-9]+$ ]] && zj action go-to-tab-by-id "$pick"
+    if [[ "$pick" =~ ^[0-9]+$ ]]; then zj action go-to-tab-by-id "$pick"; fi
 }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then popup_jump; fi

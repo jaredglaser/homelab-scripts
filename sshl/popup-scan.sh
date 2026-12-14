@@ -25,17 +25,25 @@ popup_scan() {
     done
 
     if (( ${#new_ips[@]} == 0 )); then
-        sshl_prompt notify "Scan of $subnet found no new hosts." --no-pane-name --timeout 10s || true
+        sshl_prompt notify "Scan of $subnet found no new hosts." --at top-right --no-pane-name --timeout 10s || true
     fi
     if (( ${#ips[@]} + ${#new_ips[@]} == 0 )); then
         return 0
     fi
 
+    local -A has_tab=()
+    local _pos _tid
+    while IFS=$'\t' read -r _pos _tid ip; do has_tab["$ip"]=1; done < <(host_tabs)
+
     local -a args=(choose --multi --labels --title "Ticked hosts get a tab")
     local items="" name
     for ip in "${ips[@]}"; do
-        args+=(--selected "$ip")
-        items+="$ip"$'\t'"$ip  $(resolve_hostname "$ip")"$'\n'
+        if [[ -n "${has_tab[$ip]:-}" ]]; then
+            args+=(--selected "$ip")
+            items+="$ip"$'\t'"$ip  $(resolve_hostname "$ip")"$'\n'
+        else
+            items+="$ip"$'\t'"$ip  $(resolve_hostname "$ip")  (no tab)"$'\n'
+        fi
     done
     for ip in "${new_ips[@]}"; do
         name="${discovered_name[$ip]:-}"
@@ -56,11 +64,19 @@ popup_scan() {
         valid_ip "$line" && ticked["$line"]=1
     done <<<"$result"
 
-    local -a to_add=() to_remove=()
-    for ip in "${ips[@]}";     do [[ -z "${ticked[$ip]:-}" ]] && to_remove+=("$ip"); done
+    # A cached host whose tab was closed by hand comes unticked. Ticking it
+    # opens its tab again, and leaving it unticked keeps it cached.
+    local -a to_add=() to_remove=() to_reopen=()
+    for ip in "${ips[@]}"; do
+        if [[ -n "${has_tab[$ip]:-}" ]]; then
+            [[ -z "${ticked[$ip]:-}" ]] && to_remove+=("$ip")
+        else
+            [[ -n "${ticked[$ip]:-}" ]] && to_reopen+=("$ip")
+        fi
+    done
     for ip in "${new_ips[@]}"; do [[ -n "${ticked[$ip]:-}" ]] && to_add+=("$ip"); done
 
-    apply_scan_diff to_add to_remove
+    apply_scan_diff to_add to_remove to_reopen
 }
 
 # The first run has no session yet to open a list in, so it keeps every host
@@ -78,8 +94,12 @@ bootstrap_scan() {
     for ip in "${discovered_ips[@]}"; do
         [[ -n "${in_ignored[$ip]:-}" ]] || to_add+=("$ip")
     done
-    if (( ${#to_add[@]} == 0 )); then
+    if (( ${#discovered_ips[@]} == 0 )); then
         echo "No hosts to add. Check the subnet= line in $CONFIG_FILE." >&2
+        return 0
+    fi
+    if (( ${#to_add[@]} == 0 )); then
+        echo "No hosts to add: every host found is in $IGNORED_FILE." >&2
         return 0
     fi
     apply_scan_diff to_add to_remove
@@ -89,8 +109,10 @@ bootstrap_scan() {
 apply_scan_diff() {
     local -n _to_add=$1
     local -n _to_remove=$2
+    local -a _no_reopen=()
+    local -n _to_reopen=${3:-_no_reopen}
 
-    if (( ${#_to_add[@]} == 0 && ${#_to_remove[@]} == 0 )); then
+    if (( ${#_to_add[@]} == 0 && ${#_to_remove[@]} == 0 && ${#_to_reopen[@]} == 0 )); then
         echo "No changes." >&2
         return 0
     fi
@@ -107,7 +129,17 @@ apply_scan_diff() {
     # Safety net: don't let the apply leave zero hosts. The session
     # ends when its last tab closes, taking every window with it. If
     # the user really wants a clean slate, --rebuild does it explicitly.
+    # With a session, count its tabs: a cached host can have none.
     local final_count=$(( ${#ips[@]} - ${#_to_remove[@]} + ${#_to_add[@]} ))
+    if session_exists; then
+        local -A live=()
+        local _p _t ip
+        while IFS=$'\t' read -r _p _t ip; do live["$ip"]=1; done < <(host_tabs)
+        final_count=$(( ${#live[@]} + ${#_to_add[@]} + ${#_to_reopen[@]} ))
+        for ip in "${_to_remove[@]}"; do
+            [[ -n "${live[$ip]:-}" ]] && final_count=$(( final_count - 1 ))
+        done
+    fi
     if (( final_count <= 0 )); then
         echo "Refusing: would leave zero hosts (session would self-destruct)." >&2
         echo "Use 'sshl --rebuild' if you really want to start over." >&2
@@ -158,12 +190,13 @@ apply_scan_diff() {
         for ip in "${_to_remove[@]}"; do
             close_host_tab "$ip"
         done
-        for ip in "${_to_add[@]}"; do
+        for ip in "${_to_add[@]}" "${_to_reopen[@]}"; do
             add_host_tab "$ip" || no_tab+=("$ip")
         done
     fi
 
     echo "Added ${#_to_add[@]}, removed ${#_to_remove[@]}." >&2
+    (( ${#_to_reopen[@]} == 0 )) || echo "Opened ${#_to_reopen[@]} tab(s) again." >&2
     if (( ${#no_tab[@]} > 0 )); then
         echo "No tab for ${#no_tab[@]} host(s): $(format_host_list "${no_tab[@]}")." >&2
         echo "They are saved in the cache. Fix the cause above and run 'sshl --rebuild' to retry." >&2

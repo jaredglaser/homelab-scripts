@@ -22,7 +22,7 @@ declare -A last_notice=()
 notify_drop() {
     local pane="$1" line tab ip name
     [[ "$pane" =~ ^[0-9]+$ ]] || return 0
-    line="$(terminal_panes | awk -F'\t' -v want="$pane" '$1 == want && $5 != "-" {print; exit}')"
+    line="$(terminal_panes | awk -F'\t' -v want="$pane" '!f && $1 == want && $5 != "-" {print; f = 1}')"
     [[ -n "$line" ]] || return 0
     IFS=$'\t' read -r _ tab _ _ ip name <<<"$line"
     if [[ -n "${last_notice[$tab]:-}" ]] && (( SECONDS - last_notice[$tab] < 10 )); then
@@ -32,7 +32,7 @@ notify_drop() {
     [[ "$name" == "-" ]] && name="$ip"
     ZELLIJ_SESSION_NAME="$session_name" ZELLIJ_PANE_ID="$pane" \
         sshl_prompt notify "$name dropped. Press Enter in its pane to reconnect." \
-        --at top-right --no-pane-name --timeout 10s >/dev/null 2>&1 || true
+        --at top-right --no-pane-name --no-tab-name --timeout 10s >/dev/null 2>&1 || true
 }
 
 # zellij events waits forever when the session ends while it is still

@@ -37,6 +37,12 @@ with_keyboard() {
     export FAKE_TERM_INPUT="$TEST_TMP/keys"
 }
 
+# The hosts named have a tab, for unit tests that run with no session.
+fake_tabs() {
+    TAB_IPS=("$@")
+    host_tabs() { local i; for i in "${!TAB_IPS[@]}"; do printf '%s\t%s\t%s\n' "$i" "$i" "${TAB_IPS[$i]}"; done; }
+}
+
 floating_pane_count() {
     zj action list-panes --all --json | grep -c '"is_floating": true'
 }
@@ -45,6 +51,7 @@ floating_pane_count() {
     seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.3\tfake-host-03'
     source "$SSHL_SRC/popup-scan.sh"
     fake_prompt
+    fake_tabs 192.0.2.1 192.0.2.3
     sleep() { :; }
     scan_subnet() { discovered_ips=(192.0.2.1 192.0.2.2 192.0.2.3); discovered_name=(["192.0.2.2"]="fake-host-02"); }
     PROMPT_ANSWER=$'192.0.2.3\n192.0.2.2\n'
@@ -59,11 +66,12 @@ floating_pane_count() {
     seed_cache $'192.0.2.1\tfake-host-01'
     source "$SSHL_SRC/popup-scan.sh"
     fake_prompt
+    fake_tabs 192.0.2.1
     sleep() { :; }
     scan_subnet() { discovered_ips=(192.0.2.1); }
     PROMPT_ANSWER=$'192.0.2.1\n'
     popup_scan 2>/dev/null
-    grep -q '^ARGS: notify Scan of 192.0.2.0/24 found no new hosts. --no-pane-name --timeout 10s$' "$TEST_TMP/prompt-calls"
+    grep -q '^ARGS: notify Scan of 192.0.2.0/24 found no new hosts. --at top-right --no-pane-name --timeout 10s$' "$TEST_TMP/prompt-calls"
     grep -q '^ARGS: choose ' "$TEST_TMP/prompt-calls"
 }
 
@@ -71,6 +79,7 @@ floating_pane_count() {
     seed_cache $'192.0.2.1\tfake-host-01'
     source "$SSHL_SRC/popup-scan.sh"
     fake_prompt
+    fake_tabs 192.0.2.1
     sleep() { :; }
     scan_subnet() { discovered_ips=(192.0.2.1 192.0.2.2); }
     PROMPT_RC=1
@@ -83,12 +92,44 @@ floating_pane_count() {
     seed_cache $'192.0.2.1\tfake-host-01'
     source "$SSHL_SRC/popup-scan.sh"
     fake_prompt
+    fake_tabs 192.0.2.1
     sleep() { :; }
     scan_subnet() { discovered_ips=(192.0.2.1 192.0.2.2); }
     PROMPT_ANSWER=$'192.0.2.1\n$(touch /tmp/x)\n'
     popup_scan 2> "$TEST_TMP/err"
     grep -qx "No changes." "$TEST_TMP/err"
     [ "$(cat "$SSHL_DIR_OVERRIDE/ips.cache")" = $'192.0.2.1\tfake-host-01' ]
+}
+
+@test "scan: a host whose tab was closed comes unticked, and ticking it opens the tab again" {
+    seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.3\tfake-host-03'
+    source "$SSHL_SRC/popup-scan.sh"
+    fake_prompt
+    fake_tabs 192.0.2.1
+    sleep() { :; }
+    scan_subnet() { discovered_ips=(192.0.2.1 192.0.2.3); }
+    PROMPT_ANSWER=$'192.0.2.1\n192.0.2.3\n'
+    popup_scan 2> "$TEST_TMP/err"
+    grep -q '^ARGS: choose --multi --labels --title Ticked hosts get a tab --selected 192.0.2.1$' "$TEST_TMP/prompt-calls"
+    grep -q $'^192.0.2.3\t192.0.2.3  fake-host-03  (no tab)$' "$TEST_TMP/prompt-calls"
+    grep -qx "Opened 1 tab(s) again." "$TEST_TMP/err"
+    [ "$(cache_order)" = "192.0.2.1 192.0.2.3 " ]
+}
+
+@test "scan: unticking the last tab is refused when the other cached host has no tab" {
+    needs_zellij
+    seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.2\tfake-host-02'
+    start_sshl
+    zj action close-tab-by-id "$(tab_id_for_ip 192.0.2.2)"
+    wait_for 5 eval '[ -z "$(tab_id_for_ip 192.0.2.2)" ]'
+    source "$SSHL_SRC/popup-scan.sh"
+    fake_prompt
+    sleep() { :; }
+    scan_subnet() { discovered_ips=(192.0.2.1 192.0.2.2); }
+    PROMPT_ANSWER=''
+    popup_scan 2> "$TEST_TMP/err"
+    grep -q "^Refusing: would leave zero hosts" "$TEST_TMP/err"
+    [ -n "$(tab_id_for_ip 192.0.2.1)" ]
 }
 
 @test "ignored: a ticked host leaves the ignored list, and cancel changes nothing" {
@@ -110,7 +151,7 @@ floating_pane_count() {
     fake_prompt
     sleep() { :; }
     popup_ignored
-    [ "$(cat "$TEST_TMP/prompt-calls")" = "ARGS: notify No ignored hosts. --no-pane-name --timeout 5s" ]
+    [ "$(cat "$TEST_TMP/prompt-calls")" = "ARGS: notify No ignored hosts. --at top-right --no-pane-name --timeout 5s" ]
 }
 
 @test "the menu items and keys are in sshl's config, which Zellij accepts (AC14)" {

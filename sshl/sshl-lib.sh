@@ -567,13 +567,13 @@ host_tabs() {
 }
 
 tab_id_for_ip() {
-    host_tabs | awk -F'\t' -v ip="$1" '$3 == ip {print $2; exit}'
+    host_tabs | awk -F'\t' -v ip="$1" '!f && $3 == ip {print $2; f = 1}'
 }
 
 # The tab holding a pane. Ctrl+b r looks up its own floating pane this way,
 # which finds the tab of the window that pressed the key.
 pane_tab_id() {
-    terminal_panes | awk -F'\t' -v want="$1" '$1 == want {print $2; exit}'
+    terminal_panes | awk -F'\t' -v want="$1" '!f && $1 == want {print $2; f = 1}'
 }
 
 # The host panes of a tab whose command has exited, as terminal_<id>.

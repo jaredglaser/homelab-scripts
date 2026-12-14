@@ -25,7 +25,7 @@ if [[ "${1:-}" == "--pane" ]]; then
     valid_name "$session_name" && [[ "${ZELLIJ_PANE_ID:-}" =~ ^[0-9]+$ ]] || exit 0
     tab="$(pane_tab_id "$ZELLIJ_PANE_ID")"
     [[ -n "$tab" ]] || exit 0
-    ip="$(host_tabs | awk -F'\t' -v t="$tab" '$2 == t {print $3; exit}')"
+    ip="$(host_tabs | awk -F'\t' -v t="$tab" '!f && $2 == t {print $3; f = 1}')"
     set -- --tab "$ip"
 fi
 if [[ "${1:-}" == "--tab" ]]; then
