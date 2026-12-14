@@ -37,7 +37,23 @@ CONF
     load_config
 }
 
+# On a failed test, prints what the session looked like, so a CI failure
+# shows more than the line that failed.
+dump_failure() {
+    [[ -n "${BATS_TEST_COMPLETED:-}" ]] && return 0
+    {
+        echo "--- sshl output"; cat "$TEST_TMP/sshl.out" 2>/dev/null
+        echo "--- terminal calls"; cat "$TERM_LOG" 2>/dev/null
+        if command -v zellij &>/dev/null; then
+            echo "--- sessions"; zellij list-sessions --no-formatting 2>&1
+            echo "--- tabs"; zellij --session "$session_name" action list-tabs 2>&1
+            echo "--- zellij log"; tail -n 40 "${TMPDIR:-/tmp}/zellij-$(id -u)/zellij-log/zellij.log" 2>/dev/null | cut -c1-240
+        fi
+    } | sed 's/^/# /' 2>/dev/null >&3 || true
+}
+
 teardown() {
+    dump_failure
     if command -v zellij &>/dev/null; then
         zellij kill-all-sessions --yes >/dev/null 2>&1 || true
         # The watcher ends with its session. Wait so no test leaves one behind.
