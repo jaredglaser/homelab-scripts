@@ -13,6 +13,10 @@ setup() {
     export SSH_LOG="$TEST_TMP/ssh-calls"
     export TERM_LOG="$TEST_TMP/term-calls"
     export TERM=xterm-256color
+    # A home with no Zellij config folder, as on a first run.
+    export HOME="$TEST_TMP/home"
+    export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
+    mkdir -p "$HOME"
     mkdir -p "$SSHL_DIR_OVERRIDE" "$ZELLIJ_SOCKET_DIR"
     unset ZELLIJ ZELLIJ_SESSION_NAME
 

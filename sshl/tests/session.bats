@@ -152,7 +152,7 @@ for p in json.load(sys.stdin):
     add_config "terminal=fake-term --profile lab" "terminal_exec="
     start_sshl
     session_exists
-    [[ "$(head -n1 "$TERM_LOG")" == "--profile lab zellij --config "* ]]
+    [[ "$(head -n1 "$TERM_LOG")" == "--profile lab zellij --config-dir "* ]]
 }
 
 @test "sshl: a terminal that fails at once prints w9" {
