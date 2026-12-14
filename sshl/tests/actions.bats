@@ -7,7 +7,7 @@
 load test_helper
 
 start_sshl() {
-    "$SSHL_SRC/sshl" "$@" > "$TEST_TMP/sshl.out" 2>&1
+    "$SSHL_SRC/sshl" > "$TEST_TMP/sshl.out" 2>&1
 }
 
 # Records each call's arguments and stdin, then answers with $PROMPT_ANSWER
@@ -30,7 +30,7 @@ exec '$real' \"\$@\""
 }
 
 # Keys typed into the session's terminal, as if by a person.
-type_keys() { printf "$1" >&7; }
+type_keys() { printf '%b' "$1" >&7; }
 with_keyboard() {
     mkfifo "$TEST_TMP/keys"
     exec 7<>"$TEST_TMP/keys"

@@ -10,8 +10,8 @@ read_cache
 session_name="${ZELLIJ_SESSION_NAME:-$session_name}"
 
 popup_jump() {
-    local items="" pos id ip
-    while IFS=$'\t' read -r pos id ip; do
+    local items="" id ip
+    while IFS=$'\t' read -r _ id ip; do
         items+="$id"$'\t'"$(resolve_hostname "$ip")  $ip"$'\n'
     done < <(host_tabs)
     [[ -n "$items" ]] || return 0
