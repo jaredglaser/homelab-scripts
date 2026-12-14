@@ -526,7 +526,6 @@ tab_id_for_ip() {
     host_tabs | awk -F'\t' -v ip="$1" '$3 == ip {print $2; exit}'
 }
 
-# Tab id of the tab the user is on.
 # The tab holding a pane. Ctrl+b r looks up its own floating pane this way,
 # which finds the tab of the window that pressed the key.
 pane_tab_id() {
