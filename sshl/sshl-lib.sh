@@ -466,6 +466,16 @@ write_tab_layout() {
     } > "$dest.tmp.$$" && mv "$dest.tmp.$$" "$dest"
 }
 
+# A Run action for one of sshl's scripts, in a floating pane that closes
+# when the script ends: script, pane name, then the script's arguments.
+sshl_run_kdl() {
+    local script="$1" name="$2" arg out
+    shift 2
+    out="Run $(kdl_str "$SSHL_SRC_DIR/$script")"
+    for arg in "$@"; do out+=" $(kdl_str "$arg")"; done
+    printf '%s { floating true; close_on_exit true; name %s; }' "$out" "$(kdl_str "$name")"
+}
+
 # sshl's own Zellij config, passed with --config, so these keys only exist
 # in the sshl session.
 write_zellij_config() {
@@ -480,10 +490,32 @@ mouse_mode true
 
 keybinds {
     tmux {
-        bind "S" { Run $(kdl_str "$SSHL_SRC_DIR/popup-scan.sh") { floating true; close_on_exit true; name "Scan for hosts"; }; SwitchToMode "Normal"; }
-        bind "I" { Run $(kdl_str "$SSHL_SRC_DIR/popup-ignored.sh") { floating true; close_on_exit true; name "Ignored hosts"; }; SwitchToMode "Normal"; }
-        bind "H" { Run $(kdl_str "$SSHL_SRC_DIR/host-picker.sh") { floating true; close_on_exit true; name "Jump to host"; }; SwitchToMode "Normal"; }
-        bind "r" { Run $(kdl_str "$INFO_SCRIPT") "-f" "--pane" { floating true; close_on_exit true; name "Refresh facts"; }; SwitchToMode "Normal"; }
+        bind "S" { $(sshl_run_kdl popup-scan.sh "Scan for hosts"); SwitchToMode "Normal"; }
+        bind "I" { $(sshl_run_kdl popup-ignored.sh "Ignored hosts"); SwitchToMode "Normal"; }
+        bind "H" { $(sshl_run_kdl popup-jump.sh "Jump to host"); SwitchToMode "Normal"; }
+        bind "R" { $(sshl_run_kdl popup-reconnect.sh "Reconnect host"); SwitchToMode "Normal"; }
+        bind "r" { $(sshl_run_kdl host-info.sh "Refresh facts" -f --pane); SwitchToMode "Normal"; }
+    }
+}
+
+// The pane menu holds the host actions because a tab menu item cannot tell
+// which tab was clicked. A pane's menu opens in its own tab, where the
+// action's floating pane then finds the host.
+context_menu {
+    pane {
+        item "Reconnect host" before="Paste" { $(sshl_run_kdl popup-reconnect.sh "Reconnect host"); }
+        item "Refresh facts" before="Paste" { $(sshl_run_kdl host-info.sh "Refresh facts" -f --pane); }
+        separator before="Paste"
+        item "Scan for hosts" before="Paste" { $(sshl_run_kdl popup-scan.sh "Scan for hosts"); }
+        item "Ignored hosts" before="Paste" { $(sshl_run_kdl popup-ignored.sh "Ignored hosts"); }
+        item "Jump to host" before="Paste" { $(sshl_run_kdl popup-jump.sh "Jump to host"); }
+        separator before="Paste"
+    }
+    bar {
+        item "Scan for hosts" before="New tab" { $(sshl_run_kdl popup-scan.sh "Scan for hosts"); }
+        item "Ignored hosts" before="New tab" { $(sshl_run_kdl popup-ignored.sh "Ignored hosts"); }
+        item "Jump to host" before="New tab" { $(sshl_run_kdl popup-jump.sh "Jump to host"); }
+        separator before="New tab"
     }
 }
 EOF
@@ -506,20 +538,32 @@ live_tab_ids() {
     zj action list-tabs 2>/dev/null | awk 'NR > 1 && $1 ~ /^[0-9]+$/ {print $2 "\t" $1}' | sort -n | cut -f2
 }
 
-# position<TAB>tab_id<TAB>ip for each host tab of the live session, in tab
-# order, read from the sshl-host= mark on its panes. Zellij reuses tab ids,
-# so an id is only trusted as read now, never stored.
-host_tabs() {
+# One line per terminal pane of the live session:
+# pane_id<TAB>tab_id<TAB>tab_position<TAB>exited (1 or 0)<TAB>ip<TAB>tab_name
+# The ip comes from the sshl-host= mark on the pane, or is "-" when the pane
+# has none. Zellij reuses ids, so they are only trusted as read now.
+terminal_panes() {
     { zj action list-panes --all --json 2>/dev/null || true; } | awk '
+        function num(s) { gsub(/[^0-9]/, "", s); return s }
         /\{ *$/ { depth++ }
-        depth == 1 && /"tab_id":/       { v = $0; gsub(/[^0-9]/, "", v); tid = v }
-        depth == 1 && /"tab_position":/ { v = $0; gsub(/[^0-9]/, "", v); pos = v }
+        depth == 1 && /"id":/           { id = num($0) }
+        depth == 1 && /"is_plugin":/    { plugin = ($0 ~ /true/) }
+        depth == 1 && /"exited":/       { exited = ($0 ~ /true/) ? 1 : 0 }
+        depth == 1 && /"tab_id":/       { tid = num($0) }
+        depth == 1 && /"tab_position":/ { pos = num($0) }
+        depth == 1 && /"tab_name":/ && match($0, /: *"[^"\\]*"/) { tname = substr($0, RSTART, RLENGTH); sub(/^: *"/, "", tname); sub(/"$/, "", tname) }
         depth == 1 && /"terminal_command":/ && match($0, /sshl-host=[0-9.]+"/) { ip = substr($0, RSTART + 10, RLENGTH - 11) }
         /^ *\},? *$/ {
-            if (depth == 1 && ip != "" && tid != "" && pos != "") print pos "\t" tid "\t" ip
-            if (depth == 1) { ip = ""; tid = ""; pos = "" }
+            if (depth == 1 && !plugin && id != "" && tid != "" && pos != "")
+                print id "\t" tid "\t" pos "\t" (exited ? 1 : 0) "\t" (ip == "" ? "-" : ip) "\t" (tname == "" ? "-" : tname)
+            if (depth == 1) { id = ""; tid = ""; pos = ""; ip = ""; tname = ""; plugin = 0; exited = 0 }
             depth--
-        }' | sort -t$'\t' -k1,1n -u
+        }'
+}
+
+# position<TAB>tab_id<TAB>ip for each host tab of the live session, in tab order.
+host_tabs() {
+    terminal_panes | awk -F'\t' '$5 != "-" {print $3 "\t" $2 "\t" $5}' | sort -t$'\t' -k1,1n -u
 }
 
 tab_id_for_ip() {
@@ -529,17 +573,17 @@ tab_id_for_ip() {
 # The tab holding a pane. Ctrl+b r looks up its own floating pane this way,
 # which finds the tab of the window that pressed the key.
 pane_tab_id() {
-    local pane="$1"
-    { zj action list-panes --all --json 2>/dev/null || true; } | awk -v want="$pane" '
-        /\{ *$/ { depth++ }
-        depth == 1 && /"id":/        { v = $0; gsub(/[^0-9]/, "", v); id = v }
-        depth == 1 && /"is_plugin":/ { plugin = ($0 ~ /true/) }
-        depth == 1 && /"tab_id":/    { v = $0; gsub(/[^0-9]/, "", v); tid = v }
-        /^ *\},? *$/ {
-            if (depth == 1 && !plugin && id == want && tid != "") { print tid; exit }
-            if (depth == 1) { id = ""; tid = ""; plugin = 0 }
-            depth--
-        }'
+    terminal_panes | awk -F'\t' -v want="$1" '$1 == want {print $2; exit}'
+}
+
+# The host panes of a tab whose command has exited, as terminal_<id>.
+exited_host_panes() {
+    terminal_panes | awk -F'\t' -v tab="$1" '$2 == tab && $4 == 1 && $5 != "-" {print "terminal_" $1}'
+}
+
+# zellij prompt, named once so tests can stand in for it.
+sshl_prompt() {
+    zellij prompt "$@"
 }
 
 # Saves the live tab order to ips.cache. Hosts in the cache with no tab keep

@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 
-# apply_scan_diff is what a scan's picks run. The fzf picker in front of it
-# is replaced by Zellij's own prompts in the next sshl PR.
+# apply_scan_diff is what a scan's picks run. actions.bats covers the
+# list in front of it.
 
 load test_helper
 

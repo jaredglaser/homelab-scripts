@@ -4,4 +4,5 @@
 [[ -n "${TERM_LOG:-}" ]] && printf '%s\n' "$*" >> "$TERM_LOG"
 while (( $# )) && [[ "$1" != "zellij" ]]; do shift; done
 printf -v cmd '%q ' "$@"
-exec script -qfec "$cmd" /dev/null </dev/null >/dev/null 2>&1
+# FAKE_TERM_INPUT names a fifo whose bytes reach the pty as typed keys.
+exec script -qfec "$cmd" /dev/null <"${FAKE_TERM_INPUT:-/dev/null}" >/dev/null 2>&1

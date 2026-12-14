@@ -66,7 +66,7 @@ Use `>&2` for all error and status output. Use `require()` to check dependencies
 
 Two scripts have bats-core suites, both run from the repo root:
 
-- `bats sshl/tests/` gives each test its own Zellij server (`ZELLIJ_SOCKET_DIR`), data and state folders, and sets `session_name=test-homelab`, so it cannot reach the real `homelab` session. It also stubs `nmap` and `ssh` on PATH, so it cannot reach a real host, and runs Zellij in a headless terminal (`tests/bin/fake-term`). The end-to-end tests need Zellij 0.46 or newer and skip without it.
+- `bats sshl/tests/` gives each test its own Zellij server (`ZELLIJ_SOCKET_DIR`), data and state folders, and sets `session_name=test-homelab`, so it cannot reach the real `homelab` session. It also stubs `nmap` and `ssh` on PATH, so it cannot reach a real host, and runs Zellij in a headless terminal (`tests/bin/fake-term`), which takes typed keys from the fifo named by `FAKE_TERM_INPUT`. The end-to-end tests need Zellij 0.46 or newer and skip without it.
 - `bats pve-zfs-large-block-patch/tests/` points the script at a temp directory through its `PVE_ZFS_PATCH_*_OVERRIDE` variables and stubs `dpkg-query` and `logger` on PATH. The script falls back to the real `/usr/share/perl5` path when those variables are empty, so `setup()` confirms `mktemp -d` worked before exporting them.
 
 Before adding tests to other scripts, consider blast radius: scripts that could cause real damage (data loss, network changes, service disruption) are higher priority than easily-recovered ones.

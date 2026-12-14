@@ -4,7 +4,7 @@ Scans a subnet for live hosts and builds a Zellij session with one tab per host.
 
 Runs on your workstation, not on the homelab nodes themselves.
 
-**Dependencies:** Zellij 0.46 or newer, `nmap`, `fzf`, `flock` and `setsid` (util-linux), `konsole` (or configure your own terminal)
+**Dependencies:** Zellij 0.46 or newer, `nmap`, `flock` and `setsid` (util-linux), `konsole` (or configure your own terminal)
 
 > [!NOTE]
 > Key-based SSH auth is strongly recommended. The script opens a session per host automatically, so if you rely on password auth you will need to sign in manually in every pane, which defeats the purpose. If you haven't set up SSH keys yet, `ssh-copy-id user@host` is the quickest way to get there.
@@ -17,16 +17,16 @@ cd sshl
 # First run: creates config from config.example, then edit it
 ./sshl
 
-# After config is set up, the first sshl run scans the subnet and pops a
-# checklist so you pick which hosts become tabs. Later runs open another
-# window on the running session.
+# After config is set up, the first sshl run scans the subnet and gives
+# every host it finds a tab. Ctrl+b S in the session removes any you do
+# not want. Later runs open another window on the running session.
 ./sshl
 
 # End the session and rebuild it from the cache, in the saved tab order
 ./sshl --rebuild
 ```
 
-Day-to-day host management (rescan + add, remove, un-ignore) lives inside the session as key bindings rather than CLI flags. See below.
+Day-to-day host management (rescan + add, remove, un-ignore) lives inside the session, on keys and the right-click menu, rather than CLI flags. See below.
 
 ## Inside the session
 
@@ -34,15 +34,21 @@ Day-to-day host management (rescan + add, remove, un-ignore) lives inside the se
 |--------|--------------|
 | Drag a tab | Moves a host. The new order is saved at once and kept by `--rebuild`. |
 | `Enter` in a pane whose command exited | Runs it again, so a dropped ssh reconnects in place. |
-| `Ctrl+b S` | Scan + filter popup. Each row is tagged CURRENT (already a tab) or NEW (just found by the scan). Tick a CURRENT to close its tab and add the IP to `ignored.cache`. Tick a NEW to add a tab for it. Untouched rows are no-ops. Ignored hosts are hidden. |
-| `Ctrl+b I` | Show ignored hosts. Tick to un-ignore (returns them to the next scan as candidates). |
-| `Ctrl+b H` | Fuzzy host picker, jumps to the selected tab |
-| `Ctrl+b r` | Fetch the facts for the host you are on now. The status bar's hint says to right-click the tab for this: that menu comes in the next update. |
-| Mouse | Click a tab to switch hosts, click a pane to focus it |
+| `Ctrl+b S` | Scans the subnet and opens a list of hosts. Hosts that have a tab come ticked, new ones are marked (new). The ticked hosts are the ones that get a tab: untick a host to close its tab and add it to `ignored.cache`, tick a new one to add a tab. Ignored hosts are left out. A corner notice says when the scan found no new hosts. |
+| `Ctrl+b I` | Lists ignored hosts. Tick one to return it to the next scan. |
+| `Ctrl+b H` | Lists the host tabs. Pick one to go to it. |
+| `Ctrl+b R` | Reconnects the host you are on: runs again each of its panes whose command exited. |
+| `Ctrl+b r` | Fetches the facts for the host you are on now. |
+| Right-click a pane | The menu starts with Reconnect host and Refresh facts for that pane's host, then Scan for hosts, Ignored hosts and Jump to host. |
+| Mouse | Click a tab to switch hosts, click a pane to focus it. |
 
-`Ctrl+b` is Zellij's tmux mode. sshl passes its own config file to Zellij with `--config`, so these keys exist only in the sshl session. Your other Zellij sessions and your own `~/.config/zellij` are unchanged.
+When a host's ssh exits, a notice in the top right corner names it for 10 seconds, also when its tab is not the one you are looking at.
 
-Host facts are fetched with one login per host at a time, once a day, every 5 minutes after a failed fetch, and when you press `Ctrl+b r`.
+The lists are Zellij's own prompts: arrow keys move, `Space` ticks, `Enter` accepts and `Esc` cancels with no change.
+
+`Ctrl+b` is Zellij's tmux mode. sshl passes its own config file to Zellij with `--config`, so these keys and menu items exist only in the sshl session. Your other Zellij sessions and your own `~/.config/zellij` are unchanged.
+
+Host facts are fetched with one login per host at a time, once a day, every 5 minutes after a failed fetch, and when you press `Ctrl+b r` or pick Refresh facts.
 
 ## Files
 
@@ -63,7 +69,7 @@ Configuration lives in `sshl/config` (created from `config.example` on first run
 
 ## Going back to the tmux version
 
-The tmux version is in git history. To run it again, first end the Zellij session, which also stops the watcher that saves the tab order to `ips.cache` (use your `session_name`):
+The tmux version is in git history. It needs `fzf`, which this version does not. To run it again, first end the Zellij session, which also stops the watcher that saves the tab order to `ips.cache` and sends the drop notices (use your `session_name`):
 
 ```bash
 zellij delete-session --force homelab

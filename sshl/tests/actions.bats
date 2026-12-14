@@ -1,0 +1,211 @@
+#!/usr/bin/env bats
+
+# The scan, ignored, jump and reconnect actions, the right-click menu and the
+# drop notice. Unit tests stand in for zellij prompt with a function. The
+# end-to-end tests skip without Zellij 0.46.
+
+load test_helper
+
+start_sshl() {
+    "$SSHL_SRC/sshl" "$@" > "$TEST_TMP/sshl.out" 2>&1
+}
+
+# Records each call's arguments and stdin, then answers with $PROMPT_ANSWER
+# and exits with $PROMPT_RC. The unit tests also drop the pauses that keep a
+# message on screen.
+fake_prompt() {
+    sshl_prompt() {
+        { printf 'ARGS:'; printf ' %s' "$@"; printf '\n'; [[ "$1" == notify ]] || cat; } >> "$TEST_TMP/prompt-calls"
+        printf '%s' "${PROMPT_ANSWER:-}"
+        return "${PROMPT_RC:-0}"
+    }
+}
+
+# The real zellij, with each prompt notify call logged first.
+log_notices() {
+    local real
+    real="$(command -v zellij)"
+    stub_cmd zellij "[[ \"\$1 \$2\" == 'prompt notify' ]] && printf '%s\n' \"\$3\" >> '$TEST_TMP/notices'
+exec '$real' \"\$@\""
+}
+
+# Keys typed into the session's terminal, as if by a person.
+type_keys() { printf "$1" >&7; }
+with_keyboard() {
+    mkfifo "$TEST_TMP/keys"
+    exec 7<>"$TEST_TMP/keys"
+    export FAKE_TERM_INPUT="$TEST_TMP/keys"
+}
+
+floating_pane_count() {
+    zj action list-panes --all --json | grep -c '"is_floating": true'
+}
+
+@test "scan: current hosts come ticked, and the ticked list decides the tabs" {
+    seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.3\tfake-host-03'
+    source "$SSHL_SRC/popup-scan.sh"
+    fake_prompt
+    sleep() { :; }
+    scan_subnet() { discovered_ips=(192.0.2.1 192.0.2.2 192.0.2.3); discovered_name=(["192.0.2.2"]="fake-host-02"); }
+    PROMPT_ANSWER=$'192.0.2.3\n192.0.2.2\n'
+    popup_scan 2>/dev/null
+    grep -q '^ARGS: choose --multi --labels --title Ticked hosts get a tab --selected 192.0.2.1 --selected 192.0.2.3$' "$TEST_TMP/prompt-calls"
+    grep -q $'^192.0.2.2\t192.0.2.2  fake-host-02  (new)$' "$TEST_TMP/prompt-calls"
+    [ "$(cache_order)" = "192.0.2.3 192.0.2.2 " ]
+    [ "$(cat "$SSHL_DIR_OVERRIDE/ignored.cache")" = $'192.0.2.1\tfake-host-01' ]
+}
+
+@test "scan: no new hosts shows w11, and the list still opens to remove a host" {
+    seed_cache $'192.0.2.1\tfake-host-01'
+    source "$SSHL_SRC/popup-scan.sh"
+    fake_prompt
+    sleep() { :; }
+    scan_subnet() { discovered_ips=(192.0.2.1); }
+    PROMPT_ANSWER=$'192.0.2.1\n'
+    popup_scan 2>/dev/null
+    grep -q '^ARGS: notify Scan of 192.0.2.0/24 found no new hosts. --no-pane-name --timeout 10s$' "$TEST_TMP/prompt-calls"
+    grep -q '^ARGS: choose ' "$TEST_TMP/prompt-calls"
+}
+
+@test "scan: a cancelled list changes nothing" {
+    seed_cache $'192.0.2.1\tfake-host-01'
+    source "$SSHL_SRC/popup-scan.sh"
+    fake_prompt
+    sleep() { :; }
+    scan_subnet() { discovered_ips=(192.0.2.1 192.0.2.2); }
+    PROMPT_RC=1
+    popup_scan 2> "$TEST_TMP/err"
+    grep -qx "No changes." "$TEST_TMP/err"
+    [ "$(cat "$SSHL_DIR_OVERRIDE/ips.cache")" = $'192.0.2.1\tfake-host-01' ]
+}
+
+@test "scan: an answer that is not an address is not a host" {
+    seed_cache $'192.0.2.1\tfake-host-01'
+    source "$SSHL_SRC/popup-scan.sh"
+    fake_prompt
+    sleep() { :; }
+    scan_subnet() { discovered_ips=(192.0.2.1 192.0.2.2); }
+    PROMPT_ANSWER=$'192.0.2.1\n$(touch /tmp/x)\n'
+    popup_scan 2> "$TEST_TMP/err"
+    grep -qx "No changes." "$TEST_TMP/err"
+    [ "$(cat "$SSHL_DIR_OVERRIDE/ips.cache")" = $'192.0.2.1\tfake-host-01' ]
+}
+
+@test "ignored: a ticked host leaves the ignored list, and cancel changes nothing" {
+    printf '%s\n' $'192.0.2.5\tfake-host-05' $'192.0.2.6\tfake-host-06' > "$SSHL_DIR_OVERRIDE/ignored.cache"
+    source "$SSHL_SRC/popup-ignored.sh"
+    fake_prompt
+    sleep() { :; }
+    PROMPT_RC=1
+    popup_ignored 2>/dev/null
+    [ "$(wc -l < "$SSHL_DIR_OVERRIDE/ignored.cache")" -eq 2 ]
+    PROMPT_RC=0 PROMPT_ANSWER=$'192.0.2.5\n'
+    popup_ignored 2>/dev/null
+    grep -q $'^192.0.2.6\t192.0.2.6  fake-host-06$' "$TEST_TMP/prompt-calls"
+    [ "$(cat "$SSHL_DIR_OVERRIDE/ignored.cache")" = $'192.0.2.6\tfake-host-06' ]
+}
+
+@test "ignored: with nothing ignored, a notice says so and no list opens" {
+    source "$SSHL_SRC/popup-ignored.sh"
+    fake_prompt
+    sleep() { :; }
+    popup_ignored
+    [ "$(cat "$TEST_TMP/prompt-calls")" = "ARGS: notify No ignored hosts. --no-pane-name --timeout 5s" ]
+}
+
+@test "the menu items and keys are in sshl's config, which Zellij accepts (AC14)" {
+    needs_zellij
+    write_zellij_config "$TEST_TMP/config.kdl"
+    for label in "Reconnect host" "Refresh facts" "Scan for hosts" "Ignored hosts" "Jump to host"; do
+        grep -q "item \"$label\"" "$TEST_TMP/config.kdl"
+    done
+    grep -q 'bind "R" .*popup-reconnect.sh' "$TEST_TMP/config.kdl"
+    grep -q 'bind "H" .*popup-jump.sh' "$TEST_TMP/config.kdl"
+    zellij --config "$TEST_TMP/config.kdl" setup --check 2>&1 | grep -q 'CONFIG FILE\]: Well defined'
+}
+
+@test "jump: picking a host goes to its tab" {
+    needs_zellij
+    seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.2\tfake-host-02'
+    start_sshl
+    source "$SSHL_SRC/popup-jump.sh"
+    fake_prompt
+    PROMPT_ANSWER="$(tab_id_for_ip 192.0.2.2)"
+    popup_jump
+    grep -q $'fake-host-01  192.0.2.1$' "$TEST_TMP/prompt-calls"
+    wait_for 5 eval 'zj action list-tabs --state | awk "\$3 == \"fake-host-02\" && \$4 == \"true\"" | grep -q .'
+}
+
+@test "reconnect: reruns the exited panes of its own tab only" {
+    needs_zellij
+    seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.2\tfake-host-02'
+    add_config "host.192.0.2.1.left_cmd=sh -c 'sleep 0.5; echo x >> $TEST_TMP/runs-1; exit 3'" \
+               "host.192.0.2.2.left_cmd=sh -c 'sleep 0.5; echo x >> $TEST_TMP/runs-2; exit 3'"
+    start_sshl
+    wait_for 10 eval '[ "$(exited_host_panes "$(tab_id_for_ip 192.0.2.2)")" != "" ]'
+    wait_for 10 eval '[ "$(exited_host_panes "$(tab_id_for_ip 192.0.2.1)")" != "" ]'
+    source "$SSHL_SRC/popup-reconnect.sh"
+    fake_prompt
+    ZELLIJ_PANE_ID="$(terminal_panes | awk -F'\t' '$5 == "192.0.2.2" {print $1; exit}')" popup_reconnect
+    wait_for 5 eval '[ "$(wc -l < "$TEST_TMP/runs-2")" -eq 2 ]'
+    [ "$(wc -l < "$TEST_TMP/runs-1")" -eq 1 ]
+}
+
+@test "reconnect: with nothing exited, a notice says so" {
+    needs_zellij
+    seed_cache $'192.0.2.1\tfake-host-01'
+    start_sshl
+    source "$SSHL_SRC/popup-reconnect.sh"
+    fake_prompt
+    ZELLIJ_PANE_ID=0 popup_reconnect
+    grep -q '^ARGS: notify fake-host-01: nothing to reconnect. Both panes are still running.' "$TEST_TMP/prompt-calls"
+}
+
+@test "a dropped host gets one notice naming it, for both its panes (w2)" {
+    needs_zellij
+    log_notices
+    seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.2\tfake-host-02'
+    add_config "host.192.0.2.2.left_cmd=sh -c 'sleep 1.5; exit 255'" "host.192.0.2.2.right_cmd=sh -c 'sleep 1.5; exit 255'"
+    start_sshl
+    wait_for 10 eval '[ -s "$TEST_TMP/notices" ]'
+    sleep 1
+    [ "$(cat "$TEST_TMP/notices")" = "fake-host-02 dropped. Press Enter in its pane to reconnect." ]
+}
+
+@test "a floating action pane that closes sends no drop notice" {
+    needs_zellij
+    log_notices
+    seed_cache $'192.0.2.1\tfake-host-01'
+    start_sshl
+    zj action new-pane --floating --close-on-exit -- sh -c 'sleep 1'
+    wait_for 5 eval '[ "$(floating_pane_count)" -eq 1 ]'
+    wait_for 5 eval '[ "$(floating_pane_count)" -eq 0 ]'
+    sleep 1
+    [ ! -e "$TEST_TMP/notices" ]
+}
+
+@test "scan, typed by hand: Space ticks a new host and Enter adds its tab" {
+    needs_zellij
+    with_keyboard
+    seed_cache $'192.0.2.1\tfake-host-01'
+    start_sshl
+    zj action new-pane --floating --close-on-exit -- "$SSHL_SRC/popup-scan.sh"
+    wait_for 5 eval '[ "$(floating_pane_count)" -eq 1 ]'
+    # No pane shows that the list is open, so allow the scan time to finish.
+    # The list holds the ticked current host, then the new one.
+    sleep 2
+    type_keys '\033[B'; sleep 0.4
+    type_keys ' '; sleep 0.4
+    type_keys '\r'
+    wait_for 10 eval '[ "$(live_tab_names)" = "fake-host-01 fake-host-02 " ]'
+    [ "$(cache_order)" = "192.0.2.1 192.0.2.2 " ]
+}
+
+@test "first run: every host the scan finds gets a tab, except ignored ones" {
+    needs_zellij
+    printf '%s\n' $'192.0.2.2\tfake-host-02' > "$SSHL_DIR_OVERRIDE/ignored.cache"
+    start_sshl
+    grep -q "Added every host found: 192.0.2.1 (fake-host-01). Press Ctrl+b S in the session to remove any." "$TEST_TMP/sshl.out"
+    wait_for 10 eval '[ "$(live_tab_names)" = "fake-host-01 " ]'
+    [ "$(cache_order)" = "192.0.2.1 " ]
+}

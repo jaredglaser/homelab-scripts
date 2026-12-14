@@ -11,7 +11,7 @@ Usage: $(basename "$0") [options]
   -R, --rebuild    End the Zellij session and rebuild its tabs from the cache.
   -h, --help       Show this help.
 
-With no flags: start the session (scan + pick on first run) or open
+With no flags: start the session (scanning for hosts on the first run) or open
 another window on the running session.
 
 Inside the session:
@@ -20,7 +20,9 @@ Inside the session:
   Ctrl+b S         Scan + add or remove hosts
   Ctrl+b I         Show ignored hosts to un-ignore
   Ctrl+b H         Jump to a host
+  Ctrl+b R         Reconnect the host you are on
   Ctrl+b r         Refresh the facts for the host you are on
+  Right-click      A pane's menu has the same actions
 EOF
             exit 0 ;;
         *) echo "Unknown argument: $arg" >&2; exit 1 ;;
@@ -59,8 +61,8 @@ if $rebuild; then
     create=true
 elif ! session_exists; then
     if [[ ${#ips[@]} -eq 0 ]]; then
-        echo "No cached hosts. Running scan + filter to bootstrap..." >&2
-        "${SSHL_SRC_DIR}/popup-scan.sh" 9>&-
+        echo "No cached hosts. Scanning to find them..." >&2
+        "${SSHL_SRC_DIR}/popup-scan.sh" --all 9>&-
         read_cache
         # popup-scan.sh already printed why nothing was applied.
         [[ ${#ips[@]} -eq 0 ]] && exit 0
