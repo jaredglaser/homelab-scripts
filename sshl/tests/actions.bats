@@ -112,7 +112,6 @@ floating_pane_count() {
     popup_scan 2> "$TEST_TMP/err"
     grep -q '^ARGS: choose --multi --labels --title Ticked hosts get a tab --selected 192.0.2.1$' "$TEST_TMP/prompt-calls"
     grep -q $'^192.0.2.3\t192.0.2.3  fake-host-03  (no tab)$' "$TEST_TMP/prompt-calls"
-    grep -qx "Opened 1 tab(s) again." "$TEST_TMP/err"
     [ "$(cache_order)" = "192.0.2.1 192.0.2.3 " ]
 }
 
@@ -130,6 +129,23 @@ floating_pane_count() {
     popup_scan 2> "$TEST_TMP/err"
     grep -q "^Refusing: would leave zero hosts" "$TEST_TMP/err"
     [ -n "$(tab_id_for_ip 192.0.2.1)" ]
+}
+
+@test "scan: swapping the last tab for a closed one keeps the session" {
+    needs_zellij
+    seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.2\tfake-host-02'
+    start_sshl
+    zj action close-tab-by-id "$(tab_id_for_ip 192.0.2.2)"
+    wait_for 5 eval '[ -z "$(tab_id_for_ip 192.0.2.2)" ]'
+    source "$SSHL_SRC/popup-scan.sh"
+    fake_prompt
+    sleep() { :; }
+    scan_subnet() { discovered_ips=(192.0.2.1 192.0.2.2); }
+    PROMPT_ANSWER=$'192.0.2.2\n'
+    popup_scan 2> "$TEST_TMP/err"
+    grep -qx "Opened 1 tab(s) again." "$TEST_TMP/err"
+    wait_for 5 eval '[ -n "$(tab_id_for_ip 192.0.2.2)" ] && [ -z "$(tab_id_for_ip 192.0.2.1)" ]'
+    session_exists
 }
 
 @test "ignored: a ticked host leaves the ignored list, and cancel changes nothing" {

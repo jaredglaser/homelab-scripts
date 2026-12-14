@@ -563,7 +563,7 @@ terminal_panes() {
 
 # position<TAB>tab_id<TAB>ip for each host tab of the live session, in tab order.
 host_tabs() {
-    terminal_panes | awk -F'\t' '$5 != "-" {print $3 "\t" $2 "\t" $5}' | sort -t$'\t' -k1,1n -u
+    terminal_panes | awk -F'\t' '$5 != "-" {print $3 "\t" $2 "\t" $5}' | sort -t$'\t' -k1,1n -k3,3 -u
 }
 
 tab_id_for_ip() {

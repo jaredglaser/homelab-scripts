@@ -34,7 +34,7 @@ Day-to-day host management (rescan + add, remove, un-ignore) lives inside the se
 |--------|--------------|
 | Drag a tab | Moves a host. The new order is saved at once and kept by `--rebuild`. |
 | `Enter` in a pane whose command exited | Runs it again, so a dropped ssh reconnects in place. |
-| `Ctrl+b S` | Scans the subnet and opens a list of hosts. Hosts that have a tab come ticked, new ones are marked (new), and a saved host whose tab you closed is marked (no tab). The ticked hosts are the ones that get a tab: untick a host to close its tab and add it to `ignored.cache`, tick a new or (no tab) host to open its tab. Ignored hosts are left out. A corner notice says when the scan found no new hosts. |
+| `Ctrl+b S` | Scans the subnet and opens a list of hosts. Hosts that have a tab come ticked, new ones are marked (new), and a saved host whose tab you closed is marked (no tab). The ticked hosts are the ones that get a tab: untick a host to close its tab and add it to `ignored.cache`, tick a new or (no tab) host to open its tab. A (no tab) host left unticked stays saved, so `sshl --rebuild` brings its tab back. Ignored hosts are left out. A corner notice says when the scan found no new hosts. |
 | `Ctrl+b I` | Lists ignored hosts. Tick one to return it to the next scan. |
 | `Ctrl+b H` | Lists the host tabs. Pick one to go to it. |
 | `Ctrl+b R` | Reconnects the host you are on: runs again each of its panes whose command exited. |

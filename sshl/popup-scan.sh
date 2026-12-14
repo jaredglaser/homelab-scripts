@@ -7,6 +7,8 @@ load_config
 # Runs nmap and opens a choose list: the hosts that have a tab come ticked,
 # new ones unticked. The ticked hosts are the ones that get a tab. Unticking
 # a host closes its tab and ignores it, so the next scan does not offer it.
+# A saved host with no tab stays saved when left unticked, so --rebuild
+# still brings back a tab closed by hand.
 popup_scan() {
     require nmap
     read_cache
@@ -185,25 +187,44 @@ apply_scan_diff() {
     local has_session=0
     local -a no_tab=()
     session_exists && has_session=1
+    local -a kept=()
     if (( has_session )); then
         mkdir -p "$TABS_DIR"
-        for ip in "${_to_remove[@]}"; do
-            close_host_tab "$ip"
-        done
+        # Open before closing, and close the tab running this list last:
+        # the session ends with its last tab, and this script with its own.
         for ip in "${_to_add[@]}" "${_to_reopen[@]}"; do
             add_host_tab "$ip" || no_tab+=("$ip")
+        done
+        local own_tab="" own_ip=""
+        [[ -n "${ZELLIJ_PANE_ID:-}" ]] && own_tab="$(pane_tab_id "$ZELLIJ_PANE_ID")"
+        local -a order=()
+        for ip in "${_to_remove[@]}"; do
+            if [[ -n "$own_tab" && "$(tab_id_for_ip "$ip")" == "$own_tab" ]]; then own_ip="$ip"; else order+=("$ip"); fi
+        done
+        [[ -n "$own_ip" ]] && order+=("$own_ip")
+        for ip in "${order[@]}"; do
+            if [[ -z "$(host_tabs | awk -F'\t' -v ip="$ip" '$3 != ip')" ]]; then
+                kept+=("$ip")
+                continue
+            fi
+            close_host_tab "$ip"
         done
     fi
 
     echo "Added ${#_to_add[@]}, removed ${#_to_remove[@]}." >&2
-    (( ${#_to_reopen[@]} == 0 )) || echo "Opened ${#_to_reopen[@]} tab(s) again." >&2
+    if (( has_session && ${#_to_reopen[@]} > 0 )); then
+        echo "Opened ${#_to_reopen[@]} tab(s) again." >&2
+    fi
+    if (( ${#kept[@]} > 0 )); then
+        echo "Kept the tab of $(format_host_list "${kept[@]}"), because closing it would end the session." >&2
+    fi
     if (( ${#no_tab[@]} > 0 )); then
         echo "No tab for ${#no_tab[@]} host(s): $(format_host_list "${no_tab[@]}")." >&2
         echo "They are saved in the cache. Fix the cause above and run 'sshl --rebuild' to retry." >&2
     fi
     # Brief pause so the message is visible before the popup closes.
     if (( has_session )); then
-        if (( ${#no_tab[@]} > 0 )); then sleep 2.5; else sleep 1.2; fi
+        if (( ${#no_tab[@]} + ${#kept[@]} > 0 )); then sleep 2.5; else sleep 1.2; fi
     fi
 }
 
