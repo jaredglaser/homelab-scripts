@@ -40,7 +40,7 @@ Day-to-day host management (rescan + add, remove, un-ignore) lives inside the se
 | `Ctrl+b r` | Fetch the facts for the host you are on now. Its window closes once the facts arrive. The status bar's hint says to right-click its pane for this: that menu comes in the next update. |
 | Mouse | Click a tab to switch hosts, click a pane to focus it |
 
-`Ctrl+b` is Zellij's tmux mode. sshl passes its own config file to Zellij with `--config`, so these keys exist only in the sshl session. Your other Zellij sessions and your own `~/.config/zellij` are unchanged.
+`Ctrl+b` is Zellij's tmux mode. sshl gives Zellij its own config file, so these keys exist only in the sshl session. Your other Zellij sessions and your own `~/.config/zellij` are unchanged.
 
 Host facts are fetched with one login per host at a time, once a day, every 5 minutes after a failed fetch, and when you press `Ctrl+b r`.
 

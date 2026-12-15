@@ -469,7 +469,7 @@ write_tab_layout() {
     } > "$dest.tmp.$$" && mv "$dest.tmp.$$" "$dest"
 }
 
-# sshl's own Zellij config, passed with --config, so these keys only exist
+# sshl's own Zellij config, passed in ZELLIJ_CONFIG_FILE, so these keys only exist
 # in the sshl session.
 write_zellij_config() {
     local dest="$1"

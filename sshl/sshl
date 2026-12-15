@@ -68,15 +68,18 @@ elif ! session_exists; then
     create=true
 fi
 
+# With no Zellij config folder (a first run), Zellij 0.46.1 ignores
+# --layout, so sshl names its own state folder as the config folder. Both go
+# in through the environment: Konsole and other KDE apps take a --config
+# anywhere on their command line as their own config file and write their
+# window state into it.
+zellij_env=(env "ZELLIJ_CONFIG_DIR=$STATE_DIR" "ZELLIJ_CONFIG_FILE=$STATE_DIR/config.kdl")
 if $create; then
     prepare_build
-    # With no Zellij config folder (a first run), Zellij 0.46.1 ignores
-    # --layout, so sshl names its own state folder as the config folder.
-    attach_cmd=(zellij --config-dir "$STATE_DIR" --config "$STATE_DIR/config.kdl"
-                --layout "$STATE_DIR/layout.kdl" options --session-name "$session_name")
+    attach_cmd=("${zellij_env[@]}" zellij --layout "$STATE_DIR/layout.kdl" options --session-name "$session_name")
 else
     write_zellij_config "$STATE_DIR/config.kdl"
-    attach_cmd=(zellij --config-dir "$STATE_DIR" --config "$STATE_DIR/config.kdl" attach "$session_name")
+    attach_cmd=("${zellij_env[@]}" zellij attach "$session_name")
     echo "Reusing existing session '$session_name' (use --rebuild to recreate)."
 fi
 
