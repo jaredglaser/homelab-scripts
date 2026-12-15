@@ -51,7 +51,7 @@ for p in json.load(sys.stdin):
     [ "$(pgrep -fc "sshl-watch.sh $session_name\$")" -le 2 ]
 }
 
-@test "sshl: a dragged tab is saved at once and kept by --rebuild (AC5)" {
+@test "sshl: a moved tab is saved at once and kept by --rebuild (AC5)" {
     needs_zellij
     three_hosts
     export SSHL_WATCH_POLL_OVERRIDE=1

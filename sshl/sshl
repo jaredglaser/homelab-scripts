@@ -15,7 +15,8 @@ With no flags: start the session (scan + pick on first run) or open
 another window on the running session.
 
 Inside the session:
-  Drag a tab       Move a host. The new order is saved at once.
+  Alt+i / Alt+o    Move a host left or right (or drag its tab with
+                   Zellij's own bars). The new order is saved at once.
   Enter            In a pane whose ssh has exited, reconnect it.
   Ctrl+b S         Scan + add or remove hosts
   Ctrl+b I         Show ignored hosts to un-ignore

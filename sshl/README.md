@@ -32,7 +32,7 @@ Day-to-day host management (rescan + add, remove, un-ignore) lives inside the se
 
 | Action | What it does |
 |--------|--------------|
-| Drag a tab | Moves a host. The new order is saved at once and kept by `--rebuild`. |
+| `Alt+i` / `Alt+o`, or drag a tab | Moves a host one tab left or right. The new order is saved at once and kept by `--rebuild`. Dragging works with Zellij's own bars only (`zjstatus=zellij:tab-bar` or `zellij:compact-bar`). zjstatus v0.25.0 does not drag tabs, so with the default bar use the keys. |
 | `Enter` in a pane whose command exited | Runs it again, so a dropped ssh reconnects in place. |
 | `Ctrl+b S` | Scan + filter popup. Each row is tagged CURRENT (already a tab) or NEW (just found by the scan). Tick a CURRENT to close its tab and add the IP to `ignored.cache`. Tick a NEW to add a tab for it. Untouched rows are no-ops. Ignored hosts are hidden. |
 | `Ctrl+b I` | Show ignored hosts. Tick to un-ignore (returns them to the next scan as candidates). |
