@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Stands in for konsole: logs its arguments, drops the ones before the zellij
-# command (exec flags, profile options) and runs it in a headless pty.
+# Stands in for konsole: logs its arguments, drops the ones before the env
+# that starts the zellij command (exec flags, profile options) and runs it in
+# a headless pty.
 [[ -n "${TERM_LOG:-}" ]] && printf '%s\n' "$*" >> "$TERM_LOG"
-while (( $# )) && [[ "$1" != "zellij" ]]; do shift; done
+while (( $# )) && [[ "$1" != "env" && "$1" != "zellij" ]]; do shift; done
 printf -v cmd '%q ' "$@"
 exec script -qfec "$cmd" /dev/null </dev/null >/dev/null 2>&1
