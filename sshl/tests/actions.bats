@@ -289,6 +289,20 @@ floating_pane_count() {
     [ "$(cache_order)" = "192.0.2.1 192.0.2.2 " ]
 }
 
+@test "Alt+o, typed by hand, moves a host one tab right and saves the order" {
+    needs_zellij
+    with_keyboard
+    seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.2\tfake-host-02' $'192.0.2.3\tfake-host-03'
+    export SSHL_WATCH_POLL_OVERRIDE=1
+    start_sshl
+    wait_for 10 eval '[ "$(live_tab_names)" = "fake-host-01 fake-host-02 fake-host-03 " ]'
+    wait_for 5 eval 'pgrep -f "sshl-watch.sh $session_name\$" >/dev/null'
+    zj action go-to-tab 1
+    sleep 1
+    type_keys '\033o'
+    wait_for 10 eval '[ "$(cache_order)" = "192.0.2.2 192.0.2.1 192.0.2.3 " ]'
+}
+
 @test "first run: every host the scan finds gets a tab, except ignored ones" {
     needs_zellij
     printf '%s\n' $'192.0.2.2\tfake-host-02' > "$SSHL_DIR_OVERRIDE/ignored.cache"
