@@ -479,7 +479,7 @@ sshl_run_kdl() {
     printf '%s { floating true; close_on_exit true; name %s; }' "$out" "$(kdl_str "$name")"
 }
 
-# sshl's own Zellij config, passed with --config, so these keys only exist
+# sshl's own Zellij config, passed in ZELLIJ_CONFIG_FILE, so these keys only exist
 # in the sshl session.
 write_zellij_config() {
     local dest="$1"

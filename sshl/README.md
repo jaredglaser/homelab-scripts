@@ -47,7 +47,7 @@ When a host's ssh exits, a notice in the top right corner names it for 10 second
 
 The lists are Zellij's own prompts: arrow keys move, `Space` ticks, `Enter` accepts and `Esc` cancels with no change.
 
-`Ctrl+b` is Zellij's tmux mode. sshl passes its own config file to Zellij with `--config`, so these keys and menu items exist only in the sshl session. Your other Zellij sessions and your own `~/.config/zellij` are unchanged.
+`Ctrl+b` is Zellij's tmux mode. sshl gives Zellij its own config file, so these keys and menu items exist only in the sshl session. Your other Zellij sessions and your own `~/.config/zellij` are unchanged.
 
 Host facts are fetched with one login per host at a time, once a day, every 5 minutes after a failed fetch, and when you press `Ctrl+b r` or pick Refresh facts.
 

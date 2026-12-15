@@ -152,7 +152,17 @@ for p in json.load(sys.stdin):
     add_config "terminal=fake-term --profile lab" "terminal_exec="
     start_sshl
     session_exists
-    [[ "$(head -n1 "$TERM_LOG")" == "--profile lab zellij --config-dir "* ]]
+    [[ "$(head -n1 "$TERM_LOG")" == "--profile lab env ZELLIJ_CONFIG_DIR=$SSHL_STATE_OVERRIDE "* ]]
+}
+
+@test "sshl: the terminal's command line has no --config for a KDE terminal to take as its own" {
+    needs_zellij
+    seed_cache $'192.0.2.1\tfake-host-01'
+    start_sshl
+    "$SSHL_SRC/sshl" >/dev/null
+    terminal_calls() { [ "$(grep -c . "$TERM_LOG")" -eq "$1" ]; }
+    wait_for 5 terminal_calls 2
+    [ "$(grep -c -- '--config' "$TERM_LOG")" -eq 0 ]
 }
 
 @test "sshl: a terminal that fails at once prints w9" {
@@ -184,7 +194,7 @@ for p in json.load(sys.stdin):
     before="$(cat "$XDG_CONFIG_HOME/zellij/config.kdl")"
     seed_cache $'192.0.2.1\tfake-host-01'
     start_sshl
-    grep -q -- "--config $SSHL_STATE_OVERRIDE/config.kdl" "$TERM_LOG"
+    grep -q -- "ZELLIJ_CONFIG_FILE=$SSHL_STATE_OVERRIDE/config.kdl" "$TERM_LOG"
     [ "$(cat "$XDG_CONFIG_HOME/zellij/config.kdl")" = "$before" ]
     [ "$(ls "$XDG_CONFIG_HOME/zellij")" = "config.kdl" ]
 }
