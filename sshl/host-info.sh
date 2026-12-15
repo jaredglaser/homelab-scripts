@@ -119,26 +119,31 @@ printf 'SSHL_INFO\t%s\t%s\n' "$up_sec" "$n"
 REMOTE
 )
 
-# One login per host at a time, however many tabs or windows ask. The
-# freshness check runs again under the lock, so a caller that waited out
-# another fetch does not log in a second time.
-fetch_in_background() {
-    (
-        exec 7>"$lock"
-        flock -n 7 || exit 0
-        if ! $force && cache_is_fresh; then exit 0; fi
-        # The overall limit frees the lock when a host stops answering mid-fetch.
-        out=$(timeout 120 ssh "${SSH_BATCH_OPTS[@]}" "$user@$ip" "$remote" 2>/dev/null) || out=""
-        line="$(printf '%s\n' "$out" | sed -n 's/^SSHL_INFO\t//p' | head -n1)"
-        [[ "$line" =~ ^([0-9]+|\?)$'\t'([0-9]+|\?)$ ]] || line=$'?\t?'
-        tmp="$cache.tmp.$$"
-        if ! { printf '%s\n' "$line" > "$tmp" && mv "$tmp" "$cache"; }; then rm -f "$tmp"; fi
-    ) </dev/null >/dev/null 2>&1 &
-    disown 2>/dev/null || true
+# One login per host at a time, however many tabs or windows ask. A
+# background fetch gives way to one already running, and -f waits its turn.
+fetch_facts() {
+    exec 7>"$lock"
+    if $force; then
+        flock -w 130 7 || return 0
+    else
+        flock -n 7 || return 0
+        cache_is_fresh && return 0
+    fi
+    # The overall limit frees the lock when a host stops answering mid-fetch.
+    out=$(timeout 120 ssh "${SSH_BATCH_OPTS[@]}" "$user@$ip" "$remote" 2>/dev/null) || out=""
+    line="$(printf '%s\n' "$out" | sed -n 's/^SSHL_INFO\t//p' | head -n1)"
+    [[ "$line" =~ ^([0-9]+|\?)$'\t'([0-9]+|\?)$ ]] || line=$'?\t?'
+    tmp="$cache.tmp.$$"
+    if ! { printf '%s\n' "$line" > "$tmp" && mv "$tmp" "$cache"; }; then rm -f "$tmp"; fi
 }
 
-if $force || ! cache_is_fresh; then
-    fetch_in_background
+# Refresh facts runs in a pane that closes when this script exits, and
+# Zellij kills whatever that pane started, so -f waits for its fetch.
+if $force; then
+    ( fetch_facts ) </dev/null >/dev/null 2>&1
+elif ! cache_is_fresh; then
+    ( fetch_facts ) </dev/null >/dev/null 2>&1 &
+    disown 2>/dev/null || true
 fi
 
 up_at_fetch="?" updates="?"

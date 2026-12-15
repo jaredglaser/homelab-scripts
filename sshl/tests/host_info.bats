@@ -87,6 +87,12 @@ wait_for_fetch() {
     [ "$(cat "$(info_cache 192.0.2.1)")" = $'3600\t2' ]
 }
 
+@test "host-info: -f has written the new facts when it returns" {
+    seed_facts $'7200\t5' 60
+    SSH_DELAY=1 "$SSHL_SRC/host-info.sh" -f testuser 192.0.2.1 >/dev/null
+    [ "$(cat "$(info_cache 192.0.2.1)")" = $'3600\t2' ]
+}
+
 @test "host-info: a failed login is cached as unknown" {
     export FAKE_SSH_STATUS=255
     "$SSHL_SRC/host-info.sh" testuser 192.0.2.1 >/dev/null

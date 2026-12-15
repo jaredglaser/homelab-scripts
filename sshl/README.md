@@ -38,7 +38,7 @@ Day-to-day host management (rescan + add, remove, un-ignore) lives inside the se
 | `Ctrl+b I` | Lists ignored hosts. Tick one to return it to the next scan. |
 | `Ctrl+b H` | Lists the host tabs. Pick one to go to it. |
 | `Ctrl+b R` | Reconnects the host you are on: runs again each of its panes whose command exited. |
-| `Ctrl+b r` | Fetches the facts for the host you are on now. |
+| `Ctrl+b r` | Fetches the facts for the host you are on now. Its window closes once the facts arrive. |
 | Right-click a pane | The menu starts with Reconnect host and Refresh facts for that pane's host, then Scan for hosts, Ignored hosts and Jump to host. |
 | Right-click the bar | Scan for hosts, Ignored hosts and Jump to host, with Zellij's own bars only. zjstatus v0.25.0 opens no menu, so with the default bar use a pane's menu. |
 | Mouse | Click a tab to switch hosts, click a pane to focus it. |
@@ -62,7 +62,7 @@ Host facts are fetched with one login per host at a time, once a day, every 5 mi
 
 ## Status bar
 
-The status bar is the [zjstatus](https://github.com/dj95/zjstatus) plugin, v0.25.0, loaded from its release page. Zellij asks you to grant it permissions the first time it loads. To use a copy you downloaded yourself, set `zjstatus=file:/path/to/zjstatus.wasm` in `config`.
+The status bar is the [zjstatus](https://github.com/dj95/zjstatus) plugin, v0.25.0, loaded from its release page. The first time it loads, Zellij asks for its permissions in each host's tab: click the status bar there and press `y`. Zellij remembers the answer after that. To use a copy you downloaded yourself, set `zjstatus=file:/path/to/zjstatus.wasm` in `config`.
 
 ## Configuration
 
