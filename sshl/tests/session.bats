@@ -244,3 +244,15 @@ for p in json.load(sys.stdin):
     zj action new-pane --floating -- sh -c "\"$SSHL_SRC/host-info.sh\" -f --pane > \"$TEST_TMP/pane-out\""
     wait_for 5 eval 'grep -q "^fake-host-01" "$TEST_TMP/pane-out"'
 }
+
+@test "Refresh facts in a pane that closes on exit still saves the facts" {
+    needs_zellij
+    seed_cache $'192.0.2.1\tfake-host-01'
+    start_sshl
+    local facts="$SSHL_STATE_OVERRIDE/host-info/192.0.2.1"
+    mkdir -p "${facts%/*}"
+    printf '7200\t5\n' > "$facts"
+    zj action new-pane --floating --close-on-exit -- env SSH_DELAY=1 "$SSHL_SRC/host-info.sh" -f --pane
+    facts_are() { [ "$(cat "$facts")" = "$1" ]; }
+    wait_for 10 facts_are $'3600\t2'
+}
