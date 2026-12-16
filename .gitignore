@@ -1,5 +1,6 @@
 sshl/config
 sshl/ips.cache
+sshl/ips.cache.lock
 sshl/ignored.cache
 .claude/settings.local.json
 .claude/worktrees/

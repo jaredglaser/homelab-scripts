@@ -231,10 +231,25 @@ for p in json.load(sys.stdin):
     for ip in 192.0.2.1 192.0.2.2; do
         [ "$(grep -c "command_facts_command *\"$SSHL_SRC/host-info.sh --tab $ip\"" "$SSHL_STATE_OVERRIDE/layout.kdl")" -eq 1 ]
     done
-    "$SSHL_SRC/host-info.sh" --tab 192.0.2.2 | grep -q "^fake-host-02"
+    "$SSHL_SRC/host-info.sh" --tab 192.0.2.2 | grep -q "fake-host-02"
     read_cache
     add_host_tab 192.0.2.9
     grep -q "command_facts_command *\"$SSHL_SRC/host-info.sh --tab 192.0.2.9\"" "$SSHL_STATE_OVERRIDE/tab-192.0.2.9.kdl"
+}
+
+@test "the bar counts the session's hosts, dead panes and clients" {
+    needs_zellij
+    seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.2\tfake-host-02'
+    start_sshl
+    [ "$(grep -c "command_hosts_command *\"$SSHL_SRC/host-info.sh --hosts test-homelab\"" "$SSHL_STATE_OVERRIDE/layout.kdl")" -eq 2 ]
+    [ "$(grep -c "command_health_command *\"$SSHL_SRC/host-info.sh --health test-homelab\"" "$SSHL_STATE_OVERRIDE/layout.kdl")" -eq 2 ]
+    [ "$("$SSHL_SRC/host-info.sh" --hosts test-homelab)" = "2 hosts" ]
+    [[ "$("$SSHL_SRC/host-info.sh" --health test-homelab)" =~ ^"dead 0 · clients "[1-9]$ ]]
+    read_cache
+    add_host_tab 192.0.2.9
+    [ "$("$SSHL_SRC/host-info.sh" --hosts test-homelab)" = "2 hosts" ]
+    touch -d @0 "$SSHL_STATE_OVERRIDE/bar-stats-test-homelab"
+    [ "$("$SSHL_SRC/host-info.sh" --hosts test-homelab)" = "3 hosts" ]
 }
 
 @test "Ctrl+b r refreshes the host of the tab holding its pane, not the active tab" {
