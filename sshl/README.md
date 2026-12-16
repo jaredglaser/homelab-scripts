@@ -64,12 +64,14 @@ Host facts are fetched with one login per host at a time, once a day, every 5 mi
 
 The status bar has two rows, in the colours of the tmux version:
 
-- **Top:** the session name, the host tabs (the active one in orange), the host's address, how many hosts the session has, and the time.
-- **Bottom:** the host's name in orange, its uptime, pending updates and how old those facts are, then how many panes have exited (`dead`) and how many terminals are attached (`clients`).
+- **Top:** the host's name in orange, its uptime, pending updates and how old those facts are, then how many panes have exited (`dead`), how many terminals are attached (`clients`) and the ☰ menu button.
+- **Bottom:** the session name, the host tabs (the active one in orange), the host's address, how many hosts the session has, and the time.
 
-The tmux version's ↻ refresh button is not on the bar, because zjstatus cannot run a command on a click. Press `Ctrl+b r`, or right-click the pane and pick Refresh facts.
+Click ☰ menu to open the right-click menu of the pane you were in, with Reconnect host and Refresh facts at the top. It stands in for the tmux version's ↻ refresh button. `Ctrl+b r` refreshes the facts too.
 
-Both rows are the [zjstatus](https://github.com/dj95/zjstatus) plugin, v0.25.0, loaded from its release page. The first time it loads, Zellij asks for its permissions in each host's tab: click a status bar row there and press `y`. Zellij remembers the answer after that. To use a copy you downloaded yourself, set `zjstatus=file:/path/to/zjstatus.wasm` in `config`.
+The facts row comes first, the reverse of the tmux version, because it is an ordinary pane (zjstatus cannot run anything on a click) and Zellij draws a border line over the row above such a pane. The click that focuses a pane also reaches it (`mouse_click_through`), as in tmux, so a click in a pane you were not in also goes to its program.
+
+The bottom row is the [zjstatus](https://github.com/dj95/zjstatus) plugin, v0.25.0, loaded from its release page. The first time it loads, Zellij asks for its permissions in each host's tab: click the bottom row there and press `y`. Zellij remembers the answer after that. To use a copy you downloaded yourself, set `zjstatus=file:/path/to/zjstatus.wasm` in `config`.
 
 ## Configuration
 

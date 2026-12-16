@@ -20,12 +20,12 @@ cache_order_is() { [ "$(cache_order)" = "$1" ]; }
 
 held_count_is() { [ "$(pane_states | grep -c ' True True$')" -eq "$1" ]; }
 
-# id exited is_held for each terminal pane, from list-panes.
+# id exited is_held for each terminal pane but the bar's, from list-panes.
 pane_states() {
     zj action list-panes --all --json | python3 -c '
 import json, sys
 for p in json.load(sys.stdin):
-    if not p.get("is_plugin"):
+    if not p.get("is_plugin") and "bar-row.sh" not in (p.get("terminal_command") or ""):
         print(p["id"], p.get("tab_name"), p.get("exited"), p.get("is_held"))'
 }
 
@@ -82,8 +82,9 @@ for p in json.load(sys.stdin):
     add_config "left_cmd=sh -c 'sleep 0.5; exit 0'" "right_cmd=sh -c 'sleep 0.5; exit 3'"
     start_sshl
     wait_for 10 held_count_is 2
-    zj action send-keys -p terminal_1 Enter
-    wait_for 2 eval "pane_states | grep -q '^1 fake-host-01 False False\$'"
+    right="$(pane_states | awk 'NR == 2 {print $1}')"
+    zj action send-keys -p "terminal_$right" Enter
+    wait_for 2 eval "pane_states | grep -q '^$right fake-host-01 False False\$'"
     wait_for 5 held_count_is 2
 }
 
@@ -229,12 +230,12 @@ for p in json.load(sys.stdin):
     seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.2\tfake-host-02'
     start_sshl
     for ip in 192.0.2.1 192.0.2.2; do
-        [ "$(grep -c "command_facts_command *\"$SSHL_SRC/host-info.sh --tab $ip\"" "$SSHL_STATE_OVERRIDE/layout.kdl")" -eq 1 ]
+        [ "$(grep -c "args \"$SSHL_SRC/bar-row.sh\" \"$ip\"" "$SSHL_STATE_OVERRIDE/layout.kdl")" -eq 1 ]
     done
     "$SSHL_SRC/host-info.sh" --tab 192.0.2.2 | grep -q "fake-host-02"
     read_cache
     add_host_tab 192.0.2.9
-    grep -q "command_facts_command *\"$SSHL_SRC/host-info.sh --tab 192.0.2.9\"" "$SSHL_STATE_OVERRIDE/tab-192.0.2.9.kdl"
+    grep -q "args \"$SSHL_SRC/bar-row.sh\" \"192.0.2.9\"" "$SSHL_STATE_OVERRIDE/tab-192.0.2.9.kdl"
 }
 
 @test "the bar counts the session's hosts, dead panes and clients" {
@@ -242,12 +243,12 @@ for p in json.load(sys.stdin):
     seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.2\tfake-host-02'
     start_sshl
     [ "$(grep -c "command_hosts_command *\"$SSHL_SRC/host-info.sh --hosts test-homelab\"" "$SSHL_STATE_OVERRIDE/layout.kdl")" -eq 2 ]
-    [ "$(grep -c "command_health_command *\"$SSHL_SRC/host-info.sh --health test-homelab\"" "$SSHL_STATE_OVERRIDE/layout.kdl")" -eq 2 ]
     [ "$("$SSHL_SRC/host-info.sh" --hosts test-homelab)" = "2 hosts" ]
     [[ "$("$SSHL_SRC/host-info.sh" --health test-homelab)" =~ ^"dead 0 · clients "[1-9]$ ]]
     read_cache
     add_host_tab 192.0.2.9
-    [ "$("$SSHL_SRC/host-info.sh" --hosts test-homelab)" = "2 hosts" ]
+    printf '7\t0\t1\n' > "$SSHL_STATE_OVERRIDE/bar-stats-test-homelab"
+    [ "$("$SSHL_SRC/host-info.sh" --hosts test-homelab)" = "7 hosts" ]
     touch -d @0 "$SSHL_STATE_OVERRIDE/bar-stats-test-homelab"
     [ "$("$SSHL_SRC/host-info.sh" --hosts test-homelab)" = "3 hosts" ]
 }
@@ -261,7 +262,7 @@ for p in json.load(sys.stdin):
     ZELLIJ_SESSION_NAME=test-homelab ZELLIJ_PANE_ID=0 run "$SSHL_SRC/host-info.sh" -f --pane
     [[ "$output" == fake-host-01* ]]
     wait_for 5 eval 'grep -q "192.0.2.1" "$SSH_LOG"'
-    ZELLIJ_SESSION_NAME=test-homelab ZELLIJ_PANE_ID=2 run "$SSHL_SRC/host-info.sh" -f --pane
+    ZELLIJ_SESSION_NAME=test-homelab ZELLIJ_PANE_ID="$(terminal_panes | awk -F'\t' '$5 == "192.0.2.2" {print $1; exit}')" run "$SSHL_SRC/host-info.sh" -f --pane
     [[ "$output" == fake-host-02* ]]
     ZELLIJ_SESSION_NAME=test-homelab ZELLIJ_PANE_ID=99 run "$SSHL_SRC/host-info.sh" -f --pane
     [ -z "$output" ]

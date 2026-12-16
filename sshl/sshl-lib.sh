@@ -16,8 +16,13 @@ ZELLIJ_MIN_VERSION="0.46.0"
 ZJSTATUS_DEFAULT="https://github.com/dj95/zjstatus/releases/download/v0.25.0/zjstatus.wasm"
 # The status bar and frame colours of the tmux version (colour236, 238, 244,
 # 252, 208 and 114).
+# shellcheck disable=SC2034  # bar-row.sh draws with BAR_MID.
 BAR_DARK="#303030" BAR_MID="#444444" BAR_DIM="#808080" BAR_TEXT="#d0d0d0"
 BAR_ACCENT="#ff8700" BAR_OK="#87d787"
+
+# Terminal colour escapes for one of the colours above.
+ansi_fg() { local h="${1#\#}"; printf '\033[38;2;%d;%d;%dm' "0x${h:0:2}" "0x${h:2:2}" "0x${h:4:2}"; }
+ansi_bg() { local h="${1#\#}"; printf '\033[48;2;%d;%d;%dm' "0x${h:0:2}" "0x${h:2:2}" "0x${h:4:2}"; }
 
 # Shared by every ssh that runs without a person watching (hostname lookup,
 # host facts), so a host that asks for a password fails fast instead of hanging.
@@ -424,6 +429,9 @@ EOF
 status_bar_kdl() {
     local ip="$1"
     cat <<EOF
+        pane size=1 borderless=true name="sshl-bar" command="bash" {
+            args $(kdl_str "$SSHL_SRC_DIR/bar-row.sh") $(kdl_str "$ip")
+        }
         pane size=1 borderless=true {
             plugin location=$(kdl_str "$zjstatus") {
                 format_left   "{mode}#[bg=$BAR_ACCENT,fg=$BAR_DARK,bold]  {session}  #[bg=$BAR_DARK]  {tabs}"
@@ -442,22 +450,6 @@ status_bar_kdl() {
                 command_clock_format     "#[bg=$BAR_DARK,fg=$BAR_TEXT]{stdout}"
                 command_clock_interval   "10"
                 command_clock_rendermode "static"
-            }
-        }
-        pane size=1 borderless=true {
-            plugin location=$(kdl_str "$zjstatus") {
-                format_left   "#[bg=$BAR_MID,fg=$BAR_TEXT]  {command_facts}"
-                format_right  "#[bg=$BAR_MID,fg=$BAR_TEXT]{command_health}  "
-                format_space  "#[bg=$BAR_MID]"
-                hide_frame_for_single_pane "false"
-                command_facts_command    $(kdl_str "$INFO_SCRIPT --tab $ip")
-                command_facts_format     "#[bg=$BAR_MID,fg=$BAR_TEXT]{stdout}"
-                command_facts_interval   "5"
-                command_facts_rendermode "dynamic"
-                command_health_command    $(kdl_str "$INFO_SCRIPT --health $session_name")
-                command_health_format     "#[bg=$BAR_MID,fg=$BAR_TEXT]{stdout}"
-                command_health_interval   "5"
-                command_health_rendermode "static"
             }
         }
 EOF
@@ -515,6 +507,9 @@ show_startup_tips false
 show_release_notes false
 pane_frames true
 mouse_mode true
+// The click that focuses a pane also reaches it, as in tmux, so the bar's
+// menu button opens the menu on the first click.
+mouse_click_through true
 theme "sshl"
 
 themes {
