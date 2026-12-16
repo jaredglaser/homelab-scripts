@@ -4,62 +4,41 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/sshl-lib.sh"
 load_config
 
-# fzf multi-select over ignored.cache. Tick = un-ignore (returns the
-# IP to scan-candidate status). No tab added immediately.
+# A choose list of the ignored hosts. A ticked host leaves the ignored list,
+# so the next scan offers it again. No tab is added now.
 popup_ignored() {
-    require fzf
     read_ignored
 
     if [[ ${#ignored_ips[@]} -eq 0 ]]; then
-        echo "No ignored hosts." >&2
-        sleep 1.5
+        sshl_prompt notify "No ignored hosts." --at bottom-right --no-pane-name --timeout 5s || true
         return 0
     fi
 
-    local fzf_input="" ip name
+    local items="" ip
     for ip in "${ignored_ips[@]}"; do
-        name="${ignored_name[$ip]:--}"
-        printf -v fzf_input '%s%-15s  %s\n' "$fzf_input" "$ip" "$name"
+        items+="$ip"$'\t'"$ip  ${ignored_name[$ip]:--}"$'\n'
     done
-    fzf_input="${fzf_input%$'\n'}"
 
-    local header=$'space toggle • tab toggle+down • enter un-ignore • esc cancel\nticked entries return as scan candidates'
-
-    # See popup_scan for the rationale: fzf --multi falls back to the
-    # focused line on Enter when nothing is marked. The flag file is
-    # touched by every selection-changing keybind, and Enter aborts to a
-    # no-op when the flag is absent.
-    local flag
-    flag=$(mktemp)
-    rm -f "$flag"
-    _ignored_flag="$flag"
-    trap 'rm -f "$_ignored_flag"' RETURN EXIT
-    trap 'rm -f "$_ignored_flag"; exit 130' INT TERM HUP
-
-    local result
-    result=$(printf '%s\n' "$fzf_input" \
-        | SSHL_FLAG="$flag" fzf --multi --reverse --no-sort --height=100% \
-              --header="$header" --header-first \
-              --bind='space:execute-silent(touch "$SSHL_FLAG")+toggle+down' \
-              --bind='tab:execute-silent(touch "$SSHL_FLAG")+toggle+down' \
-              --bind='btab:execute-silent(touch "$SSHL_FLAG")+toggle+up' \
-              --bind='enter:transform([ -e "$SSHL_FLAG" ] && echo accept || echo abort)' \
-              --prompt='ignored> ') || {
+    local result rc=0
+    result=$(printf '%s' "$items" | sshl_prompt choose --multi --labels --title "Ticked hosts are offered by the next scan") || rc=$?
+    if (( rc != 0 )); then
+        (( rc == 1 )) || echo "Error: the ignored list did not open (zellij prompt exited with status $rc)." >&2
         echo "No changes." >&2
         return 0
-    }
-
-    [[ -z "$result" ]] && { echo "Nothing selected." >&2; return 0; }
+    fi
 
     local -A unignore=()
-    local sip line
+    local line
     while IFS= read -r line; do
-        sip=$(awk '{print $1}' <<<"$line")
-        [[ -n "$sip" ]] && unignore["$sip"]=1
+        valid_ip "$line" && unignore["$line"]=1
     done <<<"$result"
+    if (( ${#unignore[@]} == 0 )); then
+        echo "Nothing selected." >&2
+        return 0
+    fi
 
     # Re-read under the lock, since a scan may have changed the list while
-    # fzf was open.
+    # the prompt was open.
     if ! lock_cache; then
         echo "Error: $CACHE_FILE is locked by another sshl step. Try again in a moment." >&2
         sleep 2.5

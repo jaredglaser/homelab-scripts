@@ -49,14 +49,14 @@ if [[ "${1:-}" == "--hosts" || "${1:-}" == "--health" ]]; then
 fi
 
 user="" ip="" name="" in_bar=false
-# Only the bar reads colour markup. The Ctrl+b r pane prints plain text.
+# Only the bar gets colour. The Ctrl+b r pane prints plain text.
 [[ "${1:-}" == "--tab" ]] && in_bar=true
 if [[ "${1:-}" == "--pane" ]]; then
     session_name="${ZELLIJ_SESSION_NAME:-}"
     valid_name "$session_name" && [[ "${ZELLIJ_PANE_ID:-}" =~ ^[0-9]+$ ]] || exit 0
     tab="$(pane_tab_id "$ZELLIJ_PANE_ID")"
     [[ -n "$tab" ]] || exit 0
-    ip="$(host_tabs | awk -F'\t' -v t="$tab" '$2 == t {print $3; exit}')"
+    ip="$(host_tabs | awk -F'\t' -v t="$tab" '!f && $2 == t {print $3; f = 1}')"
     set -- --tab "$ip"
 fi
 if [[ "${1:-}" == "--tab" ]]; then
@@ -73,7 +73,7 @@ valid_ip "$ip" && valid_user "$user" || exit 0
 valid_name "${name:-}" || name="$ip"
 shown="$name"
 # The bar draws the name in its accent colour, as the tmux version did.
-$in_bar && shown="#[bg=$BAR_MID,fg=$BAR_ACCENT]$name#[bg=$BAR_MID,fg=$BAR_TEXT]"
+$in_bar && shown="$(ansi_fg "$BAR_ACCENT")$name$(ansi_fg "$BAR_TEXT")"
 
 if ! command -v flock &>/dev/null; then
     echo "host-info: needs flock. Install util-linux."

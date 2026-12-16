@@ -5,4 +5,8 @@
 [[ -n "${TERM_LOG:-}" ]] && printf '%s\n' "$*" >> "$TERM_LOG"
 while (( $# )) && [[ "$1" != "env" && "$1" != "zellij" ]]; do shift; done
 printf -v cmd '%q ' "$@"
-exec script -qfec "$cmd" /dev/null </dev/null >/dev/null 2>&1
+# FAKE_TERM_INPUT names a fifo whose bytes reach the pty as typed keys.
+# FAKE_TERM_OUT names a file that gets what Zellij draws, on a 120x30 screen
+# so a test knows which row the bar is on.
+[[ -n "${FAKE_TERM_OUT:-}" ]] && cmd="stty cols 120 rows 30; $cmd"
+exec script -qfec "$cmd" /dev/null <"${FAKE_TERM_INPUT:-/dev/null}" >"${FAKE_TERM_OUT:-/dev/null}" 2>&1

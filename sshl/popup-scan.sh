@@ -4,115 +4,117 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/sshl-lib.sh"
 load_config
 
-# Run nmap, present a multi-select fzf where each row carries an
-# explicit action tag: CURRENT (already a tab) or NEW (just found).
-# Ticking acts on the row in the obvious way:
-#   tick CURRENT → close its tab + add to ignored
-#   tick NEW     → add a tab + cache it
-#   untouched    → no-op
-#
-# This avoids relying on fzf's preselect (which is unreliable across
-# many entries and can silently leave the diff thinking "nothing was
-# kept", closing every tab and ending the session).
+# Runs nmap and opens a choose list: the hosts that have a tab come ticked,
+# new ones unticked. The ticked hosts are the ones that get a tab. Unticking
+# a host closes its tab and ignores it, so the next scan does not offer it.
+# A saved host with no tab stays saved when left unticked, so --rebuild
+# still brings back a tab closed by hand.
 popup_scan() {
-    require fzf
     require nmap
     read_cache
     read_ignored
     scan_subnet
 
-    local -A in_cache=()
-    local -A in_ignored=()
+    local -A in_cache=() in_ignored=()
     local ip
     for ip in "${ips[@]}";         do in_cache["$ip"]=1; done
     for ip in "${ignored_ips[@]}"; do in_ignored["$ip"]=1; done
 
-    # Combined list: cache order first, then discovered newcomers.
-    local -a entries=()
-    local -A entry_tag=()
-    for ip in "${ips[@]}"; do
-        entries+=("$ip"); entry_tag["$ip"]="CURRENT"
-    done
+    local -a new_ips=()
     for ip in "${discovered_ips[@]}"; do
-        [[ -n "${in_cache[$ip]:-}" ]]   && continue
-        [[ -n "${in_ignored[$ip]:-}" ]] && continue
-        entries+=("$ip"); entry_tag["$ip"]="NEW"
+        [[ -n "${in_cache[$ip]:-}" || -n "${in_ignored[$ip]:-}" ]] && continue
+        new_ips+=("$ip")
     done
 
-    if [[ ${#entries[@]} -eq 0 ]]; then
-        echo "Nothing to show: no cached hosts, no scan results, all results ignored." >&2
+    if (( ${#new_ips[@]} == 0 )); then
+        sshl_prompt notify "Scan of $subnet found no new hosts." --at bottom-right --no-pane-name --timeout 10s || true
+    fi
+    if (( ${#ips[@]} + ${#new_ips[@]} == 0 )); then
         return 0
     fi
 
-    # Padded tag so columns align and awk still sees one token per
-    # field (whitespace-separated).
-    local fzf_input="" name display_name tag
-    for ip in "${entries[@]}"; do
-        name="${cached_name[$ip]:-${discovered_name[$ip]:-}}"
-        display_name="${name:--}"
-        tag="${entry_tag[$ip]}"
-        printf -v fzf_input '%s%-7s  %-15s  %s\n' "$fzf_input" "$tag" "$ip" "$display_name"
+    local -A has_tab=()
+    local _pos _tid
+    while IFS=$'\t' read -r _pos _tid ip; do has_tab["$ip"]=1; done < <(host_tabs)
+
+    local -a args=(choose --multi --labels --title "Ticked hosts get a tab")
+    local items="" name
+    for ip in "${ips[@]}"; do
+        if [[ -n "${has_tab[$ip]:-}" ]]; then
+            args+=(--selected "$ip")
+            items+="$ip"$'\t'"$ip  $(resolve_hostname "$ip")"$'\n'
+        else
+            items+="$ip"$'\t'"$ip  $(resolve_hostname "$ip")  (no tab)"$'\n'
+        fi
     done
-    fzf_input="${fzf_input%$'\n'}"
+    for ip in "${new_ips[@]}"; do
+        name="${discovered_name[$ip]:-}"
+        items+="$ip"$'\t'"$ip  ${name:--}  (new)"$'\n'
+    done
 
-    local header
-    header=$'space toggle • tab toggle+down • enter apply • esc cancel\n'
-    header+='tick CURRENT to remove (and ignore)  •  tick NEW to add  •  leave alone for no change'
-
-    # Preview pane: live host-info for the highlighted IP. {2} is the
-    # IP column. Errors absorbed so a slow host doesn't blank fzf.
-    local preview_cmd
-    preview_cmd="'$INFO_SCRIPT' '$default_user' {2} 2>&1 || true"
-
-    # fzf --multi falls back to the focused line when Enter is pressed
-    # with nothing marked, which silently ticks the first row. Every
-    # selection-changing keybind touches a flag file. Enter only accepts
-    # when the flag exists, otherwise it aborts to a no-op. (transform
-    # action requires fzf 0.45+.)
-    local flag
-    flag=$(mktemp)
-    rm -f "$flag"
-    # Global, so the signal traps can still name it after the function returns.
-    _scan_flag="$flag"
-    trap 'rm -f "$_scan_flag"' RETURN EXIT
-    trap 'rm -f "$_scan_flag"; exit 130' INT TERM HUP
-
-    local result
-    result=$(printf '%s\n' "$fzf_input" \
-        | SSHL_FLAG="$flag" fzf --multi --reverse --no-sort --height=100% \
-              --header="$header" --header-first \
-              --preview="$preview_cmd" --preview-window=right:45%:wrap \
-              --bind='space:execute-silent(touch "$SSHL_FLAG")+toggle+down' \
-              --bind='tab:execute-silent(touch "$SSHL_FLAG")+toggle+down' \
-              --bind='btab:execute-silent(touch "$SSHL_FLAG")+toggle+up' \
-              --bind='enter:transform([ -e "$SSHL_FLAG" ] && echo accept || echo abort)' \
-              --prompt='hosts> ') || {
+    local result rc=0
+    result=$(printf '%s' "$items" | sshl_prompt "${args[@]}") || rc=$?
+    if (( rc != 0 )); then
+        (( rc == 1 )) || echo "Error: the scan list did not open (zellij prompt exited with status $rc)." >&2
         echo "No changes." >&2
         return 0
-    }
+    fi
 
-    [[ -z "$result" ]] && { echo "No changes." >&2; return 0; }
-
-    local -a to_add=() to_remove=()
-    local stag sip line
+    local -A ticked=()
+    local line
     while IFS= read -r line; do
-        stag=$(awk '{print $1}' <<<"$line")
-        sip=$(awk '{print $2}' <<<"$line")
-        [[ -z "$sip" ]] && continue
-        case "$stag" in
-            CURRENT) to_remove+=("$sip") ;;
-            NEW)     to_add+=("$sip") ;;
-        esac
+        valid_ip "$line" && ticked["$line"]=1
     done <<<"$result"
 
+    # A cached host whose tab was closed by hand comes unticked. Ticking it
+    # opens its tab again, and leaving it unticked keeps it cached.
+    local -a to_add=() to_remove=() to_reopen=()
+    for ip in "${ips[@]}"; do
+        if [[ -n "${has_tab[$ip]:-}" ]]; then
+            [[ -z "${ticked[$ip]:-}" ]] && to_remove+=("$ip")
+        else
+            [[ -n "${ticked[$ip]:-}" ]] && to_reopen+=("$ip")
+        fi
+    done
+    for ip in "${new_ips[@]}"; do [[ -n "${ticked[$ip]:-}" ]] && to_add+=("$ip"); done
+
+    apply_scan_diff to_add to_remove to_reopen
+}
+
+# The first run has no session yet to open a list in, so it keeps every host
+# the scan found that is not ignored. Ctrl+b S then removes any of them.
+bootstrap_scan() {
+    require nmap
+    read_cache
+    read_ignored
+    scan_subnet
+
+    local -A in_ignored=()
+    local ip
+    for ip in "${ignored_ips[@]}"; do in_ignored["$ip"]=1; done
+    local -a to_add=() to_remove=()
+    for ip in "${discovered_ips[@]}"; do
+        [[ -n "${in_ignored[$ip]:-}" ]] || to_add+=("$ip")
+    done
+    if (( ${#discovered_ips[@]} == 0 )); then
+        echo "No hosts to add. Check the subnet= line in $CONFIG_FILE." >&2
+        return 0
+    fi
+    if (( ${#to_add[@]} == 0 )); then
+        echo "No hosts to add: every host found is in $IGNORED_FILE." >&2
+        return 0
+    fi
     apply_scan_diff to_add to_remove
+    echo "Added every host found: $(format_host_list "${to_add[@]}"). Press Ctrl+b S in the session to remove any." >&2
 }
 
 apply_scan_diff() {
     local -n _to_add=$1
     local -n _to_remove=$2
+    local -a _no_reopen=()
+    local -n _to_reopen=${3:-_no_reopen}
 
-    if (( ${#_to_add[@]} == 0 && ${#_to_remove[@]} == 0 )); then
+    if (( ${#_to_add[@]} == 0 && ${#_to_remove[@]} == 0 && ${#_to_reopen[@]} == 0 )); then
         echo "No changes." >&2
         return 0
     fi
@@ -129,7 +131,17 @@ apply_scan_diff() {
     # Safety net: don't let the apply leave zero hosts. The session
     # ends when its last tab closes, taking every window with it. If
     # the user really wants a clean slate, --rebuild does it explicitly.
+    # With a session, count its tabs: a cached host can have none.
     local final_count=$(( ${#ips[@]} - ${#_to_remove[@]} + ${#_to_add[@]} ))
+    if session_exists; then
+        local -A live=()
+        local _p _t ip
+        while IFS=$'\t' read -r _p _t ip; do live["$ip"]=1; done < <(host_tabs)
+        final_count=$(( ${#live[@]} + ${#_to_add[@]} + ${#_to_reopen[@]} ))
+        for ip in "${_to_remove[@]}"; do
+            [[ -n "${live[$ip]:-}" ]] && final_count=$(( final_count - 1 ))
+        done
+    fi
     if (( final_count <= 0 )); then
         echo "Refusing: would leave zero hosts (session would self-destruct)." >&2
         echo "Use 'sshl --rebuild' if you really want to start over." >&2
@@ -176,25 +188,47 @@ apply_scan_diff() {
     local has_session=0
     local -a no_tab=()
     session_exists && has_session=1
+    local -a kept=()
     if (( has_session )); then
         mkdir -p "$TABS_DIR"
-        for ip in "${_to_remove[@]}"; do
-            close_host_tab "$ip"
-        done
-        for ip in "${_to_add[@]}"; do
+        # Open before closing, and close the tab running this list last:
+        # the session ends with its last tab, and this script with its own.
+        for ip in "${_to_add[@]}" "${_to_reopen[@]}"; do
             add_host_tab "$ip" || no_tab+=("$ip")
+        done
+        local own_tab="" own_ip=""
+        [[ -n "${ZELLIJ_PANE_ID:-}" ]] && own_tab="$(pane_tab_id "$ZELLIJ_PANE_ID")"
+        local -a order=()
+        for ip in "${_to_remove[@]}"; do
+            if [[ -n "$own_tab" && "$(tab_id_for_ip "$ip")" == "$own_tab" ]]; then own_ip="$ip"; else order+=("$ip"); fi
+        done
+        [[ -n "$own_ip" ]] && order+=("$own_ip")
+        for ip in "${order[@]}"; do
+            if [[ -z "$(host_tabs | awk -F'\t' -v ip="$ip" '$3 != ip')" ]]; then
+                kept+=("$ip")
+                continue
+            fi
+            close_host_tab "$ip"
         done
     fi
 
     echo "Added ${#_to_add[@]}, removed ${#_to_remove[@]}." >&2
+    if (( has_session && ${#_to_reopen[@]} > 0 )); then
+        echo "Opened ${#_to_reopen[@]} tab(s) again." >&2
+    fi
+    if (( ${#kept[@]} > 0 )); then
+        echo "Kept the tab of $(format_host_list "${kept[@]}"), because closing it would end the session." >&2
+    fi
     if (( ${#no_tab[@]} > 0 )); then
         echo "No tab for ${#no_tab[@]} host(s): $(format_host_list "${no_tab[@]}")." >&2
         echo "They are saved in the cache. Fix the cause above and run 'sshl --rebuild' to retry." >&2
     fi
     # Brief pause so the message is visible before the popup closes.
     if (( has_session )); then
-        if (( ${#no_tab[@]} > 0 )); then sleep 2.5; else sleep 1.2; fi
+        if (( ${#no_tab[@]} + ${#kept[@]} > 0 )); then sleep 2.5; else sleep 1.2; fi
     fi
 }
 
-if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then popup_scan; fi
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    if [[ "${1:-}" == "--all" ]]; then bootstrap_scan; else popup_scan; fi
+fi
