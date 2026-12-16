@@ -10,7 +10,7 @@ popup_ignored() {
     read_ignored
 
     if [[ ${#ignored_ips[@]} -eq 0 ]]; then
-        sshl_prompt notify "No ignored hosts." --at top-right --no-pane-name --timeout 5s || true
+        sshl_prompt notify "No ignored hosts." --at bottom-right --no-pane-name --timeout 5s || true
         return 0
     fi
 

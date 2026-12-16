@@ -27,7 +27,7 @@ popup_scan() {
     done
 
     if (( ${#new_ips[@]} == 0 )); then
-        sshl_prompt notify "Scan of $subnet found no new hosts." --at top-right --no-pane-name --timeout 10s || true
+        sshl_prompt notify "Scan of $subnet found no new hosts." --at bottom-right --no-pane-name --timeout 10s || true
     fi
     if (( ${#ips[@]} + ${#new_ips[@]} == 0 )); then
         return 0

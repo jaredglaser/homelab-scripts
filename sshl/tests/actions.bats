@@ -83,7 +83,7 @@ floating_pane_count() {
     scan_subnet() { discovered_ips=(192.0.2.1); }
     PROMPT_ANSWER=$'192.0.2.1\n'
     popup_scan 2>/dev/null
-    grep -q '^ARGS: notify Scan of 192.0.2.0/24 found no new hosts. --at top-right --no-pane-name --timeout 10s$' "$TEST_TMP/prompt-calls"
+    grep -q '^ARGS: notify Scan of 192.0.2.0/24 found no new hosts. --at bottom-right --no-pane-name --timeout 10s$' "$TEST_TMP/prompt-calls"
     grep -q '^ARGS: choose ' "$TEST_TMP/prompt-calls"
 }
 
@@ -179,7 +179,7 @@ floating_pane_count() {
     fake_prompt
     sleep() { :; }
     popup_ignored
-    [ "$(cat "$TEST_TMP/prompt-calls")" = "ARGS: notify No ignored hosts. --at top-right --no-pane-name --timeout 5s" ]
+    [ "$(cat "$TEST_TMP/prompt-calls")" = "ARGS: notify No ignored hosts. --at bottom-right --no-pane-name --timeout 5s" ]
 }
 
 @test "the menu items and keys are in sshl's config, which Zellij accepts (AC14)" {
@@ -205,7 +205,7 @@ floating_pane_count() {
     for label in "Reconnect host" "Refresh facts" "Scan for hosts" "Ignored hosts" "Jump to host"; do
         grep -q "$label" "$TEST_TMP/pane-menu"
     done
-    click_cell 2 30 30 > "$TEST_TMP/bar-menu"
+    click_cell 2 30 1 > "$TEST_TMP/bar-menu"
     for label in "Scan for hosts" "Ignored hosts" "Jump to host"; do
         grep -q "$label" "$TEST_TMP/bar-menu"
     done
@@ -221,7 +221,7 @@ floating_pane_count() {
     wait_for 10 eval '[ "$(live_tab_names)" = "fake-host-01 " ]'
     sleep 2
     host=$(zj action list-panes --json | python3 -c 'import json, sys; print([p["id"] for p in json.load(sys.stdin) if p.get("is_focused")][0])')
-    click_cell 0 118 29 > "$TEST_TMP/button-menu"
+    click_cell 0 3 2 > "$TEST_TMP/button-menu"
     for label in "Reconnect host" "Refresh facts"; do
         grep -q "$label" "$TEST_TMP/button-menu"
     done
@@ -229,7 +229,7 @@ floating_pane_count() {
     [ "$focused" = "$host" ]
 }
 
-@test "a pane floated and tiled again leaves the bar row whole" {
+@test "the bar row sits above the panes, and a pane floated and tiled again leaves it whole" {
     needs_zellij
     seed_cache $'192.0.2.1\tfake-host-01'
     with_keyboard
@@ -237,7 +237,7 @@ floating_pane_count() {
     start_sshl
     wait_for 10 eval '[ "$(live_tab_names)" = "fake-host-01 " ]'
     sleep 2
-    click_cell 0 10 29 > /dev/null
+    click_cell 0 20 2 > /dev/null
     zj action toggle-pane-embed-or-floating
     zj action toggle-pane-embed-or-floating
     zj action list-panes --json > "$TEST_TMP/panes"
@@ -249,6 +249,7 @@ others = [p for p in panes if p["title"] != "sshl-bar"]
 width = max(p["pane_x"] + p["pane_columns"] for p in panes)
 assert len(bar) == 1 and bar[0]["pane_x"] == 0 and bar[0]["pane_columns"] == width, bar
 assert others and all(p["pane_rows"] > 1 and not p["is_floating"] for p in others), others
+assert all(p["pane_y"] > bar[0]["pane_y"] for p in others), (bar, others)
 PY
 }
 

@@ -1,6 +1,6 @@
 # sshl
 
-Scans a subnet for live hosts and builds a Zellij session with one tab per host. Each tab is split into two panes: a shell on the left and `htop` (or any custom command) on the right. A status bar along the bottom shows the facts for the host you are on: its name, uptime, pending updates and how old those facts are.
+Scans a subnet for live hosts and builds a Zellij session with one tab per host. Each tab is split into two panes: a shell on the left and `htop` (or any custom command) on the right. A status bar along the top shows the facts for the host you are on: its name, uptime, pending updates and how old those facts are.
 
 Runs on your workstation, not on the homelab nodes themselves.
 
@@ -43,7 +43,7 @@ Day-to-day host management (rescan + add, remove, un-ignore) lives inside the se
 | Right-click the bar | Scan for hosts, Ignored hosts and Jump to host, with Zellij's own bars only. zjstatus v0.25.0 opens no menu, so with the default bar use a pane's menu. |
 | Mouse | Click a tab to switch hosts, click a pane to focus it. |
 
-When a host's ssh exits, a notice in the top right corner names it for 10 seconds, also when its tab is not the one you are looking at.
+When a host's ssh exits, a notice in the bottom right corner names it for 10 seconds, also when its tab is not the one you are looking at.
 
 The lists are Zellij's own prompts: arrow keys move, `Space` ticks, `Enter` accepts and `Esc` cancels with no change.
 
@@ -62,18 +62,18 @@ Host facts are fetched with one login per host at a time, once a day, every 5 mi
 
 ## Status bar
 
-The status bar has two rows, in the colours of the tmux version:
+The status bar has two rows across the top, in the colours and order of the tmux version:
 
-- **Top:** the host's name in orange, its uptime, pending updates and how old those facts are, then how many panes have exited (`dead`), how many terminals are attached (`clients`) and the ☰ menu button.
-- **Bottom:** the session name, the host tabs (the active one in orange), the host's address, how many hosts the session has, and the time.
+- **Top:** the session name, the host tabs (the active one in orange), the host's address, how many hosts the session has, and the time.
+- **Second:** the ☰ menu button, then the host's name in orange, its uptime, pending updates and how old those facts are, then how many panes have exited (`dead`) and how many terminals are attached (`clients`).
 
-Click ☰ menu to open the right-click menu of the pane you were in, with Reconnect host and Refresh facts at the top. It stands in for the tmux version's ↻ refresh button. `Ctrl+b r` refreshes the facts too.
+Click ☰ menu to open the right-click menu of the pane you were in, with Reconnect host and Refresh facts at the top. It stands in for the tmux version's ↻ refresh button. `Ctrl+b r` refreshes the facts too. The menu opens at the top left of that pane, just under the button when the left pane is the one you were in. Zellij has no way to open it anywhere else.
 
-The facts row comes first, the reverse of the tmux version, because it is an ordinary pane (zjstatus cannot run anything on a click) and Zellij draws a border line over the row above such a pane. The click that focuses a pane also reaches it (`mouse_click_through`), as in tmux, so a click in a pane you were not in also goes to its program.
+The second row is an ordinary pane, because zjstatus cannot run anything on a click, and it keeps a blank line under it, because Zellij draws a border line over the row above the host panes. The click that focuses a pane also reaches it (`mouse_click_through`), as in tmux, so a click in a pane you were not in also goes to its program.
 
-A new pane, or one you tile again with Make tiled, splits the largest pane on the tab, not the one you were last in (`stacked_resize false`). Otherwise Zellij could split the one-line facts row.
+A new pane, or one you tile again with Make tiled, splits the largest pane on the tab, not the one you were last in (`stacked_resize false`). Otherwise Zellij could split the facts row.
 
-The bottom row is the [zjstatus](https://github.com/dj95/zjstatus) plugin, v0.25.0, loaded from its release page. The first time it loads, Zellij asks for its permissions in each host's tab: click the bottom row there and press `y`. Zellij remembers the answer after that. To use a copy you downloaded yourself, set `zjstatus=file:/path/to/zjstatus.wasm` in `config`.
+The top row is the [zjstatus](https://github.com/dj95/zjstatus) plugin, v0.25.0, loaded from its release page. The first time it loads, Zellij asks for its permissions in each host's tab: click the top row there and press `y`. Zellij remembers the answer after that. To use a copy you downloaded yourself, set `zjstatus=file:/path/to/zjstatus.wasm` in `config`.
 
 ## Configuration
 

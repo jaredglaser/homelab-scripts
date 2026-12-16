@@ -24,17 +24,17 @@ draw() {
     local cols plain right_width left_room
     cols=$(tput cols 2>/dev/null || echo 80)
     plain=$(printf '%s' "$facts" | sed 's/\x1b\[[0-9;]*m//g')
-    right_width=$(( ${#health} + 2 + BUTTON_WIDTH ))
-    left_room=$(( cols - right_width - 2 ))
+    right_width=$(( ${#health} + 2 ))
+    left_room=$(( cols - BUTTON_WIDTH - right_width - 2 ))
     # A name too long for the row loses its colour with its end.
     if (( ${#plain} > left_room )); then
         facts="${plain:0:$(( left_room > 1 ? left_room - 1 : 0 ))}…"
         plain="$facts"
     fi
-    printf '\033[H%s%s\033[2K  %s%*s%s  %s%s%s\033[0m' \
-        "$(ansi_bg "$BAR_MID")" "$(ansi_fg "$BAR_TEXT")" "$facts" \
-        $(( left_room > ${#plain} ? left_room - ${#plain} : 0 )) "" "$health" \
-        "$(ansi_bg "$BAR_DARK")$(ansi_fg "$BAR_ACCENT")" "$BUTTON" "$(ansi_bg "$BAR_MID")"
+    printf '\033[H%s%s\033[2K%s%s%s  %s%*s%s  \033[0m' \
+        "$(ansi_bg "$BAR_MID")" "$(ansi_fg "$BAR_TEXT")" \
+        "$(ansi_bg "$BAR_DARK")$(ansi_fg "$BAR_ACCENT")" "$BUTTON" "$(ansi_bg "$BAR_MID")$(ansi_fg "$BAR_TEXT")" \
+        "$facts" $(( left_room > ${#plain} ? left_room - ${#plain} : 0 )) "" "$health"
 }
 
 refresh() {
@@ -76,7 +76,7 @@ while :; do
                 seq=""
                 [[ "$c" == M && "$button" == 0 ]] || continue
                 give_back_focus
-                (( col > $(tput cols 2>/dev/null || echo 80) - BUTTON_WIDTH )) && zj action open-context-menu 2>/dev/null
+                (( col <= BUTTON_WIDTH )) && zj action open-context-menu 2>/dev/null
                 ;;
             $'\033[I') seq=""; give_back_focus ;;
             $'\033[O') seq="" ;;

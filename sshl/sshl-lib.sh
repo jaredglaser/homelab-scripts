@@ -426,12 +426,11 @@ EOF
 # Each tab gets its own bar that names its host. A shared bar would have to
 # ask which tab is active, and with two windows open Zellij marks both.
 # Two rows, in the colours of the tmux version: the tabs, then the host.
+# The host row's pane is two rows tall because Zellij draws the panes' top
+# border over the row just above them, which here would be the host row.
 status_bar_kdl() {
     local ip="$1"
     cat <<EOF
-        pane size=1 borderless=true name="sshl-bar" command="bash" {
-            args $(kdl_str "$SSHL_SRC_DIR/bar-row.sh") $(kdl_str "$ip")
-        }
         pane size=1 borderless=true {
             plugin location=$(kdl_str "$zjstatus") {
                 format_left   "{mode}#[bg=$BAR_ACCENT,fg=$BAR_DARK,bold]  {session}  #[bg=$BAR_DARK]  {tabs}"
@@ -452,10 +451,13 @@ status_bar_kdl() {
                 command_clock_rendermode "static"
             }
         }
+        pane size=2 borderless=true name="sshl-bar" command="bash" {
+            args $(kdl_str "$SSHL_SRC_DIR/bar-row.sh") $(kdl_str "$ip")
+        }
 EOF
 }
 
-# The whole session: the status bar under every tab, then one tab per host
+# The whole session: the status bar on top of every tab, then one tab per host
 # in cache order.
 write_layout() {
     local dest="$1" ip name
@@ -465,8 +467,8 @@ write_layout() {
         for ip in "$@"; do
             name="$(resolve_hostname "$ip")"
             echo "    tab name=$(kdl_str "$name") {"
-            tab_body_kdl "$ip"
             status_bar_kdl "$ip"
+            tab_body_kdl "$ip"
             echo "    }"
         done
         echo "}"
@@ -479,8 +481,8 @@ write_tab_layout() {
     {
         echo "layout {"
         echo "    tab {"
-        tab_body_kdl "$ip"
         status_bar_kdl "$ip"
+        tab_body_kdl "$ip"
         echo "    }"
         echo "}"
     } > "$dest.tmp.$$" && mv "$dest.tmp.$$" "$dest"
@@ -510,7 +512,7 @@ mouse_mode true
 // The click that focuses a pane also reaches it, as in tmux, so the bar's
 // menu button opens the menu on the first click.
 mouse_click_through true
-// A new or re-tiled pane splits the largest pane, never the one-line bar row.
+// A new or re-tiled pane splits the largest pane, never the bar row.
 // With stacked resize on, Zellij splits the last focused tiled pane, and after
 // Make floating that can be the bar.
 stacked_resize false

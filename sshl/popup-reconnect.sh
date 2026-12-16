@@ -19,7 +19,7 @@ popup_reconnect() {
         local ip
         ip="$(host_tabs | awk -F'\t' -v tab="$tab" '!f && $2 == tab {print $3; f = 1}')"
         [[ -n "$ip" ]] || return 0
-        sshl_prompt notify "$(resolve_hostname "$ip"): nothing to reconnect. Both panes are still running." --at top-right --no-pane-name --timeout 5s || true
+        sshl_prompt notify "$(resolve_hostname "$ip"): nothing to reconnect. Both panes are still running." --at bottom-right --no-pane-name --timeout 5s || true
         return 0
     fi
     for pane in "${panes[@]}"; do

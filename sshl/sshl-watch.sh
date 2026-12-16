@@ -32,7 +32,7 @@ notify_drop() {
     [[ "$name" == "-" ]] && name="$ip"
     ZELLIJ_SESSION_NAME="$session_name" ZELLIJ_PANE_ID="$pane" \
         sshl_prompt notify "$name dropped. Press Enter in its pane to reconnect." \
-        --at top-right --no-pane-name --no-tab-name --timeout 10s >/dev/null 2>&1 || true
+        --at bottom-right --no-pane-name --no-tab-name --timeout 10s >/dev/null 2>&1 || true
 }
 
 # zellij events waits forever when the session ends while it is still
