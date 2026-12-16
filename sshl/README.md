@@ -71,6 +71,8 @@ Click ☰ menu to open the right-click menu of the pane you were in, with Reconn
 
 The facts row comes first, the reverse of the tmux version, because it is an ordinary pane (zjstatus cannot run anything on a click) and Zellij draws a border line over the row above such a pane. The click that focuses a pane also reaches it (`mouse_click_through`), as in tmux, so a click in a pane you were not in also goes to its program.
 
+A new pane, or one you tile again with Make tiled, splits the largest pane on the tab, not the one you were last in (`stacked_resize false`). Otherwise Zellij could split the one-line facts row.
+
 The bottom row is the [zjstatus](https://github.com/dj95/zjstatus) plugin, v0.25.0, loaded from its release page. The first time it loads, Zellij asks for its permissions in each host's tab: click the bottom row there and press `y`. Zellij remembers the answer after that. To use a copy you downloaded yourself, set `zjstatus=file:/path/to/zjstatus.wasm` in `config`.
 
 ## Configuration

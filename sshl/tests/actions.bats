@@ -229,6 +229,29 @@ floating_pane_count() {
     [ "$focused" = "$host" ]
 }
 
+@test "a pane floated and tiled again leaves the bar row whole" {
+    needs_zellij
+    seed_cache $'192.0.2.1\tfake-host-01'
+    with_keyboard
+    export FAKE_TERM_OUT="$TEST_TMP/screen"
+    start_sshl
+    wait_for 10 eval '[ "$(live_tab_names)" = "fake-host-01 " ]'
+    sleep 2
+    click_cell 0 10 29 > /dev/null
+    zj action toggle-pane-embed-or-floating
+    zj action toggle-pane-embed-or-floating
+    zj action list-panes --json > "$TEST_TMP/panes"
+    python3 - "$TEST_TMP/panes" <<'PY'
+import json, sys
+panes = [p for p in json.load(open(sys.argv[1])) if not p["is_plugin"]]
+bar = [p for p in panes if p["title"] == "sshl-bar"]
+others = [p for p in panes if p["title"] != "sshl-bar"]
+width = max(p["pane_x"] + p["pane_columns"] for p in panes)
+assert len(bar) == 1 and bar[0]["pane_x"] == 0 and bar[0]["pane_columns"] == width, bar
+assert others and all(p["pane_rows"] > 1 and not p["is_floating"] for p in others), others
+PY
+}
+
 @test "jump: picking a host goes to its tab" {
     needs_zellij
     seed_cache $'192.0.2.1\tfake-host-01' $'192.0.2.2\tfake-host-02'

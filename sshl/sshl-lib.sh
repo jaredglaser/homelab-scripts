@@ -510,6 +510,10 @@ mouse_mode true
 // The click that focuses a pane also reaches it, as in tmux, so the bar's
 // menu button opens the menu on the first click.
 mouse_click_through true
+// A new or re-tiled pane splits the largest pane, never the one-line bar row.
+// With stacked resize on, Zellij splits the last focused tiled pane, and after
+// Make floating that can be the bar.
+stacked_resize false
 theme "sshl"
 
 themes {

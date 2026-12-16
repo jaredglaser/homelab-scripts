@@ -247,10 +247,15 @@ for p in json.load(sys.stdin):
     [[ "$("$SSHL_SRC/host-info.sh" --health test-homelab)" =~ ^"dead 0 · clients "[1-9]$ ]]
     read_cache
     add_host_tab 192.0.2.9
+    # Hold the count lock, so a bar's own recount cannot replace these numbers.
+    exec 9> "$SSHL_STATE_OVERRIDE/bar-stats-test-homelab.lock"
+    flock 9
     printf '7\t0\t1\n' > "$SSHL_STATE_OVERRIDE/bar-stats-test-homelab"
     [ "$("$SSHL_SRC/host-info.sh" --hosts test-homelab)" = "7 hosts" ]
+    exec 9>&-
     touch -d @0 "$SSHL_STATE_OVERRIDE/bar-stats-test-homelab"
-    [ "$("$SSHL_SRC/host-info.sh" --hosts test-homelab)" = "3 hosts" ]
+    # A bar may be counting already, and then this call reads the old numbers.
+    wait_for 5 eval '[ "$("$SSHL_SRC/host-info.sh" --hosts test-homelab)" = "3 hosts" ]'
 }
 
 @test "Ctrl+b r refreshes the host of the tab holding its pane, not the active tab" {
