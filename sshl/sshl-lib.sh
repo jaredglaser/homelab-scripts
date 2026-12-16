@@ -1,21 +1,29 @@
-# Shared library for sshl and the popup scripts. Source this. Do not execute directly.
+# Shared library for sshl, host-info.sh and the popup scripts. Source this. Do not execute directly.
 [[ -n "${_SSHL_LIB:-}" ]] && return 0
 _SSHL_LIB=1
 
-SSHL_DIR="${SSHL_DIR_OVERRIDE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
-# SSHL_BIN must be set by the calling script before sourcing this lib.
-# Popup scripts don't set it (they never call set_session_options), so
-# default to empty to satisfy set -u without breaking their use case.
-SSHL_BIN="${SSHL_BIN:-}"
+SSHL_SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SSHL_DIR="${SSHL_DIR_OVERRIDE:-$SSHL_SRC_DIR}"
 
 CONFIG_FILE="${SSHL_DIR}/config"
-TMUX_CONF="${SSHL_DIR}/homelab.tmux.conf"
-PICKER="${SSHL_DIR}/host-picker.sh"
-INFO_SCRIPT="${SSHL_DIR}/host-info.sh"
+INFO_SCRIPT="${SSHL_SRC_DIR}/host-info.sh"
+WATCH_SCRIPT="${SSHL_SRC_DIR}/sshl-watch.sh"
 CACHE_FILE="${SSHL_DIR}/ips.cache"
 IGNORED_FILE="${SSHL_DIR}/ignored.cache"
-SOCKET="${SSHL_SOCKET_OVERRIDE:-homelab}"
-TMUX_CMD=(tmux -L "$SOCKET")
+STATE_DIR="${SSHL_STATE_OVERRIDE:-${XDG_STATE_HOME:-$HOME/.local/state}/sshl}"
+TABS_DIR="${STATE_DIR}/tabs"
+ZELLIJ_MIN_VERSION="0.46.0"
+ZJSTATUS_DEFAULT="https://github.com/dj95/zjstatus/releases/download/v0.25.0/zjstatus.wasm"
+# The status bar and frame colours of the tmux version (colour236, 238, 244,
+# 252, 208 and 114).
+BAR_DARK="#303030" BAR_MID="#444444" BAR_DIM="#808080" BAR_TEXT="#d0d0d0"
+BAR_ACCENT="#ff8700" BAR_OK="#87d787"
+
+# Shared by every ssh that runs without a person watching (hostname lookup,
+# host facts), so a host that asks for a password fails fast instead of hanging.
+# ServerAlive ends a login whose link drops part way, instead of after TCP's two hours.
+SSH_BATCH_OPTS=(-o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=5 -o ServerAliveCountMax=3
+                -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR)
 
 trim() {
     local v="$1"
@@ -31,109 +39,208 @@ require() {
     fi
 }
 
-if [[ ! -f "$CONFIG_FILE" ]]; then
-    if [[ -f "${SSHL_DIR}/config.example" ]]; then
-        cp "${SSHL_DIR}/config.example" "$CONFIG_FILE" || {
-            echo "Error: failed to copy config.example to $CONFIG_FILE (check permissions and disk space)" >&2
-            exit 1
-        }
-        echo "Created config from config.example. Review $CONFIG_FILE before re-running." >&2
+valid_ip() {
+    local ip="$1" o
+    [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+    for o in "${BASH_REMATCH[@]:1}"; do
+        (( 10#$o <= 255 )) || return 1
+    done
+}
+
+valid_octet_spec() {
+    local spec="$1" lo hi
+    if [[ "$spec" =~ ^([0-9]{1,3})-([0-9]{1,3})$ ]]; then
+        lo=$((10#${BASH_REMATCH[1]})); hi=$((10#${BASH_REMATCH[2]}))
+        (( lo <= hi && hi <= 255 ))
+    elif [[ "$spec" =~ ^[0-9]{1,3}$ ]]; then
+        (( 10#$spec <= 255 ))
     else
-        echo "Error: config file not found at $CONFIG_FILE" >&2
+        return 1
     fi
+}
+
+# Accepts an address, address/prefix, or nmap octet ranges (10.1.0-3.1-254).
+# Anything else is refused, so a value like "-iL /etc/shadow" never reaches nmap.
+valid_subnet() {
+    local s="$1" addr prefix
+    if [[ "$s" == */* ]]; then
+        addr="${s%/*}"; prefix="${s#*/}"
+        valid_ip "$addr" && [[ "$prefix" =~ ^[0-9]{1,2}$ ]] && (( 10#$prefix <= 32 ))
+        return
+    fi
+    local IFS=.
+    # shellcheck disable=SC2206  # splitting on dots is the point
+    local -a parts=($s)
+    [[ ${#parts[@]} -eq 4 && "$s" != *. ]] || return 1
+    local p
+    for p in "${parts[@]}"; do valid_octet_spec "$p" || return 1; done
+}
+
+# Host names end up in the layout file, tab titles and shell commands, so
+# only plain hostname characters are allowed. Anything else shows as the address.
+valid_name() {
+    [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]]
+}
+
+valid_user() {
+    [[ "$1" =~ ^[A-Za-z_][A-Za-z0-9._-]{0,31}$ ]]
+}
+
+config_error() {
+    echo "Error: line $1 of $CONFIG_FILE: $2" >&2
     exit 1
-fi
+}
 
-subnet=""
-session_name="homelab"
-default_user="root"
-left_cmd='ssh {user}@{ip}'
-right_cmd='ssh -t {user}@{ip} htop'
-terminal="konsole"
-layout="even-horizontal"
+load_config() {
+    if [[ ! -f "$CONFIG_FILE" ]]; then
+        if [[ -f "${SSHL_SRC_DIR}/config.example" ]]; then
+            cp "${SSHL_SRC_DIR}/config.example" "$CONFIG_FILE" || {
+                echo "Error: failed to copy config.example to $CONFIG_FILE (check permissions and disk space)" >&2
+                exit 1
+            }
+            echo "Created config from config.example. Review $CONFIG_FILE before re-running." >&2
+        else
+            echo "Error: config file not found at $CONFIG_FILE" >&2
+        fi
+        exit 1
+    fi
 
-declare -gA host_user
-declare -gA host_name
-declare -gA host_left_cmd
-declare -gA host_right_cmd
-declare -gA cached_name
+    subnet=""
+    session_name="homelab"
+    default_user="root"
+    left_cmd='ssh {user}@{ip}'
+    right_cmd='ssh -t {user}@{ip} htop'
+    terminal="konsole"
+    terminal_exec=""
+    terminal_exec_set=false
+    layout="side-by-side"
+    zjstatus="$ZJSTATUS_DEFAULT"
 
-while IFS= read -r line || [[ -n "$line" ]]; do
-    line="${line%%#*}"
-    line="$(trim "$line")"
-    [[ -z "$line" ]] && continue
-    [[ "$line" != *=* ]] && continue
-    key="$(trim "${line%%=*}")"
-    value="$(trim "${line#*=}")"
-    case "$key" in
-        subnet)        subnet="$value" ;;
-        session_name)  session_name="$value" ;;
-        default_user)  default_user="$value" ;;
-        left_cmd)      left_cmd="$value" ;;
-        right_cmd)     right_cmd="$value" ;;
-        terminal)      terminal="$value" ;;
-        layout)        layout="$value" ;;
-        host.*.user)       ip="${key#host.}"; host_user["${ip%.user}"]="$value" ;;
-        host.*.name)       ip="${key#host.}"; host_name["${ip%.name}"]="$value" ;;
-        host.*.left_cmd)   ip="${key#host.}"; host_left_cmd["${ip%.left_cmd}"]="$value" ;;
-        host.*.right_cmd)  ip="${key#host.}"; host_right_cmd["${ip%.right_cmd}"]="$value" ;;
-        *) echo "Warning: unknown config key '$key'" >&2 ;;
-    esac
-done < "$CONFIG_FILE"
+    declare -gA host_user=() host_name=() host_left_cmd=() host_right_cmd=()
 
-if [[ -z "$subnet" ]]; then
-    echo "Error: 'subnet' not set in $CONFIG_FILE" >&2
-    exit 1
-fi
+    local line key value n=0 ip field
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        n=$((n + 1))
+        line="${line%%#*}"
+        line="$(trim "$line")"
+        [[ -z "$line" ]] && continue
+        [[ "$line" != *=* ]] && config_error "$n" "unknown key '$line'. Check the spelling, or delete the line."
+        key="$(trim "${line%%=*}")"
+        value="$(trim "${line#*=}")"
+        case "$key" in
+            subnet)
+                valid_subnet "$value" || config_error "$n" "subnet '$value' is not an address, an address/prefix such as 10.1.0.0/16, or an octet range such as 10.1.0-3.1-254."
+                subnet="$value" ;;
+            session_name)
+                valid_name "$value" || config_error "$n" "'$value' is not a valid name. Fix or delete the line."
+                session_name="$value" ;;
+            default_user)
+                valid_user "$value" || config_error "$n" "'$value' is not a valid name. Fix or delete the line."
+                default_user="$value" ;;
+            left_cmd|right_cmd|terminal|zjstatus)
+                [[ -n "$value" ]] || config_error "$n" "'$key' needs a value. Fill it in, or delete the line."
+                printf -v "$key" '%s' "$value" ;;
+            terminal_exec) terminal_exec="$value"; terminal_exec_set=true ;;
+            layout)
+                case "$value" in
+                    side-by-side|even-horizontal|main-vertical|tiled) layout="side-by-side" ;;
+                    stacked|even-vertical|main-horizontal)           layout="stacked" ;;
+                    *) config_error "$n" "layout '$value' is not side-by-side or stacked." ;;
+                esac ;;
+            host.*.user|host.*.name|host.*.left_cmd|host.*.right_cmd)
+                field="${key##*.}"
+                ip="${key#host.}"; ip="${ip%."$field"}"
+                valid_ip "$ip" || config_error "$n" "'$ip' is not a valid address. Fix or delete the line."
+                case "$field" in
+                    user)
+                        valid_user "$value" || config_error "$n" "'$value' is not a valid name. Fix or delete the line."
+                        host_user["$ip"]="$value" ;;
+                    name)
+                        valid_name "$value" || config_error "$n" "'$value' is not a valid name. Fix or delete the line."
+                        host_name["$ip"]="$value" ;;
+                    left_cmd|right_cmd)
+                        [[ -n "$value" ]] || config_error "$n" "'$key' needs a value. Fill it in, or delete the line."
+                        if [[ "$field" == left_cmd ]]; then host_left_cmd["$ip"]="$value"; else host_right_cmd["$ip"]="$value"; fi ;;
+                esac ;;
+            *) config_error "$n" "unknown key '$key'. Check the spelling, or delete the line." ;;
+        esac
+    done < "$CONFIG_FILE"
 
-require tmux
+    if [[ -z "$subnet" ]]; then
+        echo "Error: 'subnet' not set in $CONFIG_FILE" >&2
+        exit 1
+    fi
 
-# ips.cache mirrors the live tmux session. Each line is `<ip>\t<name>`
-# in display order (NOT IP-sorted). The popup flows mutate the cache
-# and the live session in lockstep.
-#
-# ignored.cache is the same format. IPs here never reappear as scan
-# candidates until un-ignored via the ignored popup.
+    # A terminal= that already ends with its exec flag (konsole -e) keeps
+    # working when terminal_exec= is not set.
+    if ! $terminal_exec_set; then
+        # shellcheck disable=SC2034 # read by sshl after load_config
+        case "$terminal" in
+            *" -e"|*" -x"|*" --") terminal_exec="" ;;
+            *) terminal_exec="-e" ;;
+        esac
+    fi
+}
+
+# 0 when zellij is installed and at least ZELLIJ_MIN_VERSION.
+check_zellij() {
+    local found="none" v
+    if command -v zellij &>/dev/null; then
+        v="$(zellij --version 2>/dev/null || true)"
+        v="${v##* }"
+        [[ -n "$v" ]] && found="$v"
+        if [[ "$found" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]] \
+           && [[ "$(printf '%s\n%s\n' "$ZELLIJ_MIN_VERSION" "${BASH_REMATCH[0]}" | sort -V | head -n1)" == "$ZELLIJ_MIN_VERSION" ]]; then
+            return 0
+        fi
+    fi
+    echo "Error: sshl needs Zellij 0.46 or newer, and found $found. Install it from https://zellij.dev, then run sshl again." >&2
+    return 1
+}
+
+# ips.cache holds the hosts in tab order, one `<ip>\t<name>` per line.
+# ignored.cache has the same format. Hosts listed there never come back
+# from a scan until they are un-ignored.
 
 declare -ga ips=()
+declare -gA cached_name=()
+# shellcheck disable=SC2034 # the ignored list is read by the scripts that source this file
 declare -ga ignored_ips=()
-declare -gA ignored_name
+# shellcheck disable=SC2034
+declare -gA ignored_name=()
 
-read_cache() {
-    ips=()
-    cached_name=()
-    # Explicit `return 0`: bare `return` propagates the [[ -f ]] exit
-    # status, which would trip set -e in callers when the file is absent.
-    [[ -f "$CACHE_FILE" ]] || return 0
-    local c_ip c_name
+# Reads a host file into the named array and map. A line that is not an
+# address is skipped with a warning; a name that is not a plain hostname is
+# dropped so the host shows by its address.
+_read_host_file() {
+    local file="$1"
+    local -n _rhf_ips=$2 _rhf_names=$3
+    _rhf_ips=()
+    _rhf_names=()
+    # Explicit `return 0`: a bare return would pass on the [[ -f ]] status
+    # and trip set -e in callers when the file is absent.
+    [[ -f "$file" ]] || return 0
+    local c_ip c_name n=0
     while IFS=$'\t' read -r c_ip c_name || [[ -n "$c_ip" ]]; do
+        n=$((n + 1))
         c_ip="$(trim "${c_ip%%#*}")"
         c_name="$(trim "$c_name")"
         [[ -z "$c_ip" ]] && continue
-        ips+=("$c_ip")
-        if [[ -n "$c_name" ]]; then cached_name["$c_ip"]="$c_name"; fi
-    done < "$CACHE_FILE"
+        if ! valid_ip "$c_ip"; then
+            echo "Warning: skipping line $n of $file: not an IP address. Delete that line to stop this warning." >&2
+            continue
+        fi
+        _rhf_ips+=("$c_ip")
+        if [[ -n "$c_name" ]] && valid_name "$c_name"; then _rhf_names["$c_ip"]="$c_name"; fi
+    done < "$file"
 }
 
-read_ignored() {
-    ignored_ips=()
-    ignored_name=()
-    [[ -f "$IGNORED_FILE" ]] || return 0
-    local c_ip c_name
-    while IFS=$'\t' read -r c_ip c_name || [[ -n "$c_ip" ]]; do
-        c_ip="$(trim "${c_ip%%#*}")"
-        c_name="$(trim "$c_name")"
-        [[ -z "$c_ip" ]] && continue
-        ignored_ips+=("$c_ip")
-        # shellcheck disable=SC2034  # write_ignored reads it through a nameref
-        if [[ -n "$c_name" ]]; then ignored_name["$c_ip"]="$c_name"; fi
-    done < "$IGNORED_FILE"
-}
+read_cache()   { _read_host_file "$CACHE_FILE" ips cached_name; }
+read_ignored() { _read_host_file "$IGNORED_FILE" ignored_ips ignored_name; }
 
-# Atomic writes via temp + rename, and the rename only happens after
-# the whole body was written, so a failed write (ENOSPC included) keeps
-# the old file. Both return non-zero on any failure so callers can tell
-# "wrote it" from "didn't" before they touch live tmux state.
+# Temp file then rename, so a failed write (ENOSPC included) keeps the old
+# file. Returns non-zero on any failure so callers can tell before they
+# touch the live session.
 _write_host_file() {
     local dest="$1"
     local -n _whf_ips=$2 _whf_names=$3
@@ -147,55 +254,49 @@ _write_host_file() {
     fi
 }
 
-write_cache() {
-    _write_host_file "$CACHE_FILE" ips cached_name || return 1
-    update_cache_mtime_option
-}
+write_cache()   { _write_host_file "$CACHE_FILE" ips cached_name; }
 
-write_ignored() {
-    _write_host_file "$IGNORED_FILE" ignored_ips ignored_name
+# The watcher and a scan both read, change and write the cache. Each holds
+# this lock from its read to its write, so neither loses the other's change.
+lock_cache() {
+    exec 6>"$CACHE_FILE.lock" && flock -w 10 6
 }
-
-update_cache_mtime_option() {
-    local mtime
-    mtime=$(stat -c %Y "$CACHE_FILE" 2>/dev/null || stat -f %m "$CACHE_FILE" 2>/dev/null) || return 0
-    "${TMUX_CMD[@]}" set-option -g @cache_mtime "$mtime" 2>/dev/null || true
+unlock_cache() {
+    exec 6>&-
 }
+write_ignored() { _write_host_file "$IGNORED_FILE" ignored_ips ignored_name; }
 
 declare -ga discovered_ips=()
-declare -gA discovered_name
+declare -gA discovered_name=()
 
+# The marker line keeps a login banner or motd from being read as the name.
 resolve_remote_hostname() {
     local ip="$1"
     local user="${host_user[$ip]:-$default_user}"
-    local name
-    # Errors (including auth failures from a wrong user) are silenced
-    # because this runs in a background subshell during scan_subnet.
-    # A host that neither this nor reverse DNS can name is still listed,
-    # and its window is named by its IP.
-    name=$(ssh -o BatchMode=yes \
-               -o ConnectTimeout=3 \
-               -o StrictHostKeyChecking=accept-new \
-               -o LogLevel=ERROR \
-               "$user@$ip" hostname -s 2>/dev/null) || return 1
-    name="${name//[[:space:]]/}"
-    [[ -n "$name" ]] && printf '%s' "$name"
+    local out name
+    out=$(ssh "${SSH_BATCH_OPTS[@]}" "$user@$ip" 'printf "SSHL_HOSTNAME=%s\n" "$(hostname -s)"' 2>/dev/null) || return 1
+    name="$(printf '%s\n' "$out" | sed -n 's/^SSHL_HOSTNAME=//p' | head -n1)"
+    name="$(trim "$name")"
+    valid_name "$name" && printf '%s' "$name"
 }
 
-# Run nmap, populate discovered_ips/discovered_name. No file writes,
-# no cache mutation. Callers decide what to do with the results.
+# Run nmap, populate discovered_ips/discovered_name. No file writes.
 scan_subnet() {
     require nmap
     discovered_ips=()
     discovered_name=()
 
     echo "Scanning $subnet for live hosts..." >&2
-    local nmap_tmp
+    local nmap_tmp names_tmp
     nmap_tmp="$(mktemp)"
+    names_tmp="$(mktemp)"
+    # A scan stopped part way (Ctrl+C, closed pane) still removes its files.
+    trap 'rm -f "$nmap_tmp" "$names_tmp"' EXIT
+    trap 'rm -f "$nmap_tmp" "$names_tmp"; exit 130' INT TERM HUP
 
-    # -oG to file keeps host records out of stdout, leaving only the
-    # human-readable stats lines (including --stats-every progress).
-    nmap -Pn -n -p 22 --open --min-parallelism 32 --max-rtt-timeout 50ms --max-retries 1 "$subnet" -oG "$nmap_tmp" \
+    # -oG to a file keeps host records out of stdout, leaving only the
+    # human-readable progress lines.
+    nmap -Pn -n -p 22 --open --min-parallelism 32 --max-rtt-timeout 50ms --max-retries 1 -oG "$nmap_tmp" -- "$subnet" \
         | {
             local current_prefix="" line ip prefix
             while IFS= read -r line; do
@@ -212,17 +313,18 @@ scan_subnet() {
 
     local scanned
     mapfile -t scanned < <(awk '/22\/open/{print $2}' "$nmap_tmp" | sort -V)
-    rm -f "$nmap_tmp"
 
     if [[ ${#scanned[@]} -eq 0 ]]; then
         echo "No live hosts found in $subnet" >&2
+        rm -f "$nmap_tmp" "$names_tmp"
+        trap - EXIT INT TERM HUP
         return 0
     fi
 
     echo "Resolving hostnames for ${#scanned[@]} host(s)..." >&2
-    local tmp ip name
-    tmp="$(mktemp)"
+    local ip name
     for ip in "${scanned[@]}"; do
+        valid_ip "$ip" || continue
         (
             name="${host_name[$ip]:-}"
             if [[ -z "$name" ]]; then
@@ -231,16 +333,18 @@ scan_subnet() {
             if [[ -z "$name" ]]; then
                 name="$(getent hosts "$ip" 2>/dev/null | awk '{print $2}' | head -n1 || true)"
                 name="${name%%.*}"
+                valid_name "$name" || name=""
             fi
             printf '%s\t%s\n' "$ip" "$name"
-        ) >>"$tmp" &
+        ) >>"$names_tmp" &
     done
     wait
     while IFS=$'\t' read -r ip name; do
         discovered_ips+=("$ip")
         [[ -n "$name" ]] && discovered_name["$ip"]="$name"
-    done < <(sort -V "$tmp")
-    rm -f "$tmp"
+    done < <(sort -V "$names_tmp")
+    rm -f "$nmap_tmp" "$names_tmp"
+    trap - EXIT INT TERM HUP
 }
 
 resolve_hostname() {
@@ -264,143 +368,306 @@ substitute() {
     printf '%s' "$tmpl"
 }
 
-session_exists() {
-    "${TMUX_CMD[@]}" has-session -t "=$session_name" 2>/dev/null
+# A KDL string literal. Names are already plain hostnames, so this is the
+# second guard for config commands and paths.
+kdl_str() {
+    local s="$1"
+    s="${s//\\/\\\\}"
+    s="${s//\"/\\\"}"
+    s="${s//$'\n'/\\n}"
+    s="${s//$'\r'/\\r}"
+    s="${s//$'\t'/\\t}"
+    printf '"%s"' "$s"
 }
 
-# A session is "healthy" only if build_session ran to completion and set
-# the marker. Without this, a build that fails partway (e.g. a tmux
-# command errors under set -e) leaves a partial session that the next
-# run would happily "reuse", masking the failure and missing every host
-# past the failure point.
-session_is_healthy() {
-    session_exists || return 1
-    [[ "$("${TMUX_CMD[@]}" show-option -gv @build_complete 2>/dev/null)" == "1" ]]
+# Each host's panes start in their own folder, holding a `host` file that
+# host-info.sh reads for the user and name.
+prepare_tab_dir() {
+    local ip="$1" user="$2" name="$3"
+    local dir="$TABS_DIR/$ip"
+    mkdir -p "$dir" || return 1
+    printf '%s\t%s\t%s\n' "$ip" "$user" "$name" > "$dir/host.tmp.$$" && mv "$dir/host.tmp.$$" "$dir/host"
 }
 
-# Find the window-id (e.g. @5) for a host IP via the @host_ip option
-# we set per-window. Empty string if not found. Targeting by id avoids
-# the duplicate-window-name ambiguity that targeting by name has.
-find_window_id_by_ip() {
-    local target="$1"
-    "${TMUX_CMD[@]}" list-windows -t "=$session_name" \
-        -F '#{window_id} #{@host_ip}' 2>/dev/null \
-        | awk -v ip="$target" '$2 == ip {print $1; exit}'
-}
-
-set_session_options() {
-    "${TMUX_CMD[@]}" set-option -g @subnet         "$subnet"
-    "${TMUX_CMD[@]}" set-option -g @cache_file     "$CACHE_FILE"
-    "${TMUX_CMD[@]}" set-option -g @ignored_file   "$IGNORED_FILE"
-    "${TMUX_CMD[@]}" set-option -g @sshl_bin       "$SSHL_BIN"
-    "${TMUX_CMD[@]}" set-option -g @picker_script  "$PICKER"
-    "${TMUX_CMD[@]}" set-option -g @info_script    "$INFO_SCRIPT"
-    "${TMUX_CMD[@]}" set-option -g @default_layout "$layout"
-    update_cache_mtime_option
-    set_session_env
-}
-
-# Mirror the @var options into the global tmux environment. The popup
-# key bindings need these as shell variables ($SSHL_DIR etc.) because
-# display-popup -E does NOT format-expand its shell-command despite
-# what the docs imply, so #{@sshl_bin} would reach the spawned shell as a
-# literal string. Newly-spawned panes (popups included) inherit this
-# global env, so by the time prefix S fires the popup's shell already
-# has $SSHL_DIR set.
-set_session_env() {
-    "${TMUX_CMD[@]}" set-environment -g SSHL_BIN     "$SSHL_BIN"     2>/dev/null || true
-    "${TMUX_CMD[@]}" set-environment -g SSHL_DIR     "$SSHL_DIR"     2>/dev/null || true
-    "${TMUX_CMD[@]}" set-environment -g SSHL_CACHE   "$CACHE_FILE"   2>/dev/null || true
-    "${TMUX_CMD[@]}" set-environment -g SSHL_IGNORED "$IGNORED_FILE" 2>/dev/null || true
-    "${TMUX_CMD[@]}" set-environment -g SSHL_PICKER  "$PICKER"       2>/dev/null || true
-    "${TMUX_CMD[@]}" set-environment -g SSHL_INFO    "$INFO_SCRIPT"  2>/dev/null || true
-}
-
-# Add a window for a host. With --first, opens the session via
-# new-session (caller must guarantee no session exists yet). Without
-# --first, appends a window to the existing session. Returns 1, with any
-# partial window already killed, when the host gets no usable window.
-add_window() {
-    local first=false
-    if [[ "${1:-}" == "--first" ]]; then first=true; shift; fi
+# The body of one host's tab: two command panes that stay open when their
+# command exits, so Enter reconnects them. The last argument is bash's $0,
+# unused by the command, and marks the pane's host. Zellij keeps the command
+# line of an exited pane, so the mark survives a dropped ssh.
+tab_body_kdl() {
     local ip="$1"
-
-    local user name left right right_title
+    local user name left right right_title dir split
     user="${host_user[$ip]:-$default_user}"
     name="$(resolve_hostname "$ip")"
     left="$(substitute "${host_left_cmd[$ip]:-$left_cmd}" "$ip" "$user" "$name")"
     right="$(substitute "${host_right_cmd[$ip]:-$right_cmd}" "$ip" "$user" "$name")"
     right_title="${host_right_cmd[$ip]:-$right_cmd}"
-    right_title="${right_title%% *}"
-
-    local env_args=(-e "HOST_IP=$ip" -e "HOST_NAME=$name" -e "HOST_USER=$user")
-    local wid
-    if $first; then
-        wid=$("${TMUX_CMD[@]}" -f "$TMUX_CONF" new-session -d -s "$session_name" \
-            -n "$name" -P -F '#{window_id}' "${env_args[@]}" "$left") || {
-            echo "Warning: failed to open the session with $ip ($name), skipping" >&2
-            return 1
+    right_title="${right_title##* }"
+    [[ "$right_title" =~ ^[A-Za-z0-9._-]+$ ]] || right_title="right"
+    dir="$TABS_DIR/$ip"
+    split="vertical"
+    [[ "$layout" == "stacked" ]] && split="horizontal"
+    cat <<EOF
+        pane split_direction="$split" {
+            pane name=$(kdl_str "ssh $user@$name") command="bash" cwd=$(kdl_str "$dir") focus=true {
+                args "-c" $(kdl_str "$left") $(kdl_str "sshl-host=$ip")
+            }
+            pane name=$(kdl_str "$right_title") command="bash" cwd=$(kdl_str "$dir") {
+                args "-c" $(kdl_str "$right") $(kdl_str "sshl-host=$ip")
+            }
         }
-    else
-        wid=$("${TMUX_CMD[@]}" new-window -t "=$session_name:" -n "$name" \
-            -P -F '#{window_id}' "${env_args[@]}" "$left") || {
-            echo "Warning: failed to create window for $ip ($name), skipping" >&2
-            return 1
-        }
-    fi
-
-    # Set @host_ip BEFORE any other configuration. If a later step
-    # fails, the window still shows up in find_window_id_by_ip and
-    # kill_host_window can clean up the orphan.
-    if ! "${TMUX_CMD[@]}" set-option -w -t "$wid" @host_ip "$ip"; then
-        echo "Warning: failed to tag the window for $ip ($name), killing partial window" >&2
-        "${TMUX_CMD[@]}" kill-window -t "$wid" 2>/dev/null || true
-        return 1
-    fi
-
-    # Structural: the right pane is core to the per-host UI. If it
-    # fails, kill the partial window rather than leave half a layout.
-    if ! "${TMUX_CMD[@]}" split-window -h -t "$wid" "${env_args[@]}" "$right" 2>/dev/null \
-       || ! "${TMUX_CMD[@]}" select-layout -t "$wid" "$layout" 2>/dev/null; then
-        echo "Warning: pane layout failed for $ip ($name), killing partial window" >&2
-        "${TMUX_CMD[@]}" kill-window -t "$wid" 2>/dev/null || true
-        return 1
-    fi
-
-    # Cosmetic: pane titles and the remaining @vars don't affect
-    # functionality. Best-effort so a flake doesn't abort the build.
-    "${TMUX_CMD[@]}" select-pane -t "$wid.0" -T "ssh $user@$name" 2>/dev/null || true
-    "${TMUX_CMD[@]}" select-pane -t "$wid.1" -T "$right_title"     2>/dev/null || true
-    "${TMUX_CMD[@]}" select-pane -t "$wid.0"                       2>/dev/null || true
-    "${TMUX_CMD[@]}" set-option -w -t "$wid" @host_user "$user"    2>/dev/null || true
-    "${TMUX_CMD[@]}" set-option -w -t "$wid" @host_name "$name"    2>/dev/null || true
+EOF
 }
 
-kill_host_window() {
+# Each tab gets its own bar that names its host. A shared bar would have to
+# ask which tab is active, and with two windows open Zellij marks both.
+# Two rows, in the colours of the tmux version: the tabs, then the host.
+status_bar_kdl() {
     local ip="$1"
-    local wid
-    wid="$(find_window_id_by_ip "$ip")"
-    if [[ -z "$wid" ]]; then
-        # Either the window was already gone (fine) or it exists but
-        # lost its @host_ip option (an orphan from a partial add). The
-        # caller can't tell the difference, so flag it for the user.
-        echo "  warn: no window found for $ip during remove. May be orphaned, run --rebuild if it persists." >&2
-        return 0
-    fi
-    "${TMUX_CMD[@]}" kill-window -t "$wid" 2>/dev/null || true
+    cat <<EOF
+        pane size=1 borderless=true {
+            plugin location=$(kdl_str "$zjstatus") {
+                format_left   "{mode}#[bg=$BAR_ACCENT,fg=$BAR_DARK,bold]  {session}  #[bg=$BAR_DARK]  {tabs}"
+                format_right  "#[bg=$BAR_DARK,fg=$BAR_DIM]$ip   #[bg=$BAR_DARK,fg=$BAR_OK]●#[bg=$BAR_DARK,fg=$BAR_TEXT] {command_hosts}   {command_clock}  "
+                format_space  "#[bg=$BAR_DARK]"
+                hide_frame_for_single_pane "false"
+                mode_normal   ""
+                mode_tmux     "#[bg=$BAR_TEXT,fg=$BAR_DARK,bold] PREFIX "
+                tab_normal    "#[bg=$BAR_DARK,fg=$BAR_DIM]  {index} · {name}  "
+                tab_active    "#[bg=$BAR_ACCENT,fg=$BAR_DARK,bold]  {index} · {name}  "
+                command_hosts_command    $(kdl_str "$INFO_SCRIPT --hosts $session_name")
+                command_hosts_format     "#[bg=$BAR_DARK,fg=$BAR_TEXT]{stdout}"
+                command_hosts_interval   "5"
+                command_hosts_rendermode "static"
+                command_clock_command    $(kdl_str "date '+%-l:%M %p'")
+                command_clock_format     "#[bg=$BAR_DARK,fg=$BAR_TEXT]{stdout}"
+                command_clock_interval   "10"
+                command_clock_rendermode "static"
+            }
+        }
+        pane size=1 borderless=true {
+            plugin location=$(kdl_str "$zjstatus") {
+                format_left   "#[bg=$BAR_MID,fg=$BAR_TEXT]  {command_facts}"
+                format_right  "#[bg=$BAR_MID,fg=$BAR_TEXT]{command_health}  "
+                format_space  "#[bg=$BAR_MID]"
+                hide_frame_for_single_pane "false"
+                command_facts_command    $(kdl_str "$INFO_SCRIPT --tab $ip")
+                command_facts_format     "#[bg=$BAR_MID,fg=$BAR_TEXT]{stdout}"
+                command_facts_interval   "5"
+                command_facts_rendermode "dynamic"
+                command_health_command    $(kdl_str "$INFO_SCRIPT --health $session_name")
+                command_health_format     "#[bg=$BAR_MID,fg=$BAR_TEXT]{stdout}"
+                command_health_interval   "5"
+                command_health_rendermode "static"
+            }
+        }
+EOF
 }
 
-# kill-server, or killing a session's last window, returns before the
-# socket finishes tearing down. The next tmux command can race into the
-# dying server and abort with "server exited unexpectedly". Wait for
-# list-sessions to confirm the server is gone (cap at ~1s so a wedged
-# server still surfaces).
-wait_for_server_exit() {
+# The whole session: the status bar under every tab, then one tab per host
+# in cache order.
+write_layout() {
+    local dest="$1" ip name
+    shift
+    {
+        echo "layout {"
+        for ip in "$@"; do
+            name="$(resolve_hostname "$ip")"
+            echo "    tab name=$(kdl_str "$name") {"
+            tab_body_kdl "$ip"
+            status_bar_kdl "$ip"
+            echo "    }"
+        done
+        echo "}"
+    } > "$dest.tmp.$$" && mv "$dest.tmp.$$" "$dest"
+}
+
+# One tab for a running session.
+write_tab_layout() {
+    local dest="$1" ip="$2"
+    {
+        echo "layout {"
+        echo "    tab {"
+        tab_body_kdl "$ip"
+        status_bar_kdl "$ip"
+        echo "    }"
+        echo "}"
+    } > "$dest.tmp.$$" && mv "$dest.tmp.$$" "$dest"
+}
+
+# sshl's own Zellij config, passed in ZELLIJ_CONFIG_FILE, so these keys only exist
+# in the sshl session.
+write_zellij_config() {
+    local dest="$1"
+    cat > "$dest.tmp.$$" <<EOF || return 1
+// Written by sshl on every run. Edits here are overwritten.
+session_serialization false
+show_startup_tips false
+show_release_notes false
+pane_frames true
+mouse_mode true
+theme "sshl"
+
+themes {
+    sshl {
+        frame_selected {
+            base 255 135 0
+            background 0
+            emphasis_0 255 135 0
+            emphasis_1 208 208 208
+            emphasis_2 128 128 128
+            emphasis_3 128 128 128
+        }
+    }
+}
+
+keybinds {
+    tmux {
+        bind "S" { Run $(kdl_str "$SSHL_SRC_DIR/popup-scan.sh") { floating true; close_on_exit true; name "Scan for hosts"; }; SwitchToMode "Normal"; }
+        bind "I" { Run $(kdl_str "$SSHL_SRC_DIR/popup-ignored.sh") { floating true; close_on_exit true; name "Ignored hosts"; }; SwitchToMode "Normal"; }
+        bind "H" { Run $(kdl_str "$SSHL_SRC_DIR/host-picker.sh") { floating true; close_on_exit true; name "Jump to host"; }; SwitchToMode "Normal"; }
+        bind "r" { Run $(kdl_str "$INFO_SCRIPT") "-f" "--pane" { floating true; close_on_exit true; name "Refresh facts"; }; SwitchToMode "Normal"; }
+    }
+}
+EOF
+    mv "$dest.tmp.$$" "$dest"
+}
+
+zj() {
+    zellij --session "$session_name" "$@"
+}
+
+# The session is listed and running. An exited (resurrectable) session
+# counts as absent, since sshl rebuilds from its cache instead.
+session_exists() {
+    zellij list-sessions --no-formatting 2>/dev/null \
+        | awk -v s="$session_name" '$1 == s && !/EXITED/ {found=1} END {exit !found}'
+}
+
+# Tab ids of the live session in tab order.
+live_tab_ids() {
+    zj action list-tabs 2>/dev/null | awk 'NR > 1 && $1 ~ /^[0-9]+$/ {print $2 "\t" $1}' | sort -n | cut -f2
+}
+
+# position<TAB>tab_id<TAB>ip for each host tab of the live session, in tab
+# order, read from the sshl-host= mark on its panes. Zellij reuses tab ids,
+# so an id is only trusted as read now, never stored.
+host_tabs() {
+    { zj action list-panes --all --json 2>/dev/null || true; } | awk '
+        /\{ *$/ { depth++ }
+        depth == 1 && /"tab_id":/       { v = $0; gsub(/[^0-9]/, "", v); tid = v }
+        depth == 1 && /"tab_position":/ { v = $0; gsub(/[^0-9]/, "", v); pos = v }
+        depth == 1 && /"terminal_command":/ && match($0, /sshl-host=[0-9.]+"/) { ip = substr($0, RSTART + 10, RLENGTH - 11) }
+        /^ *\},? *$/ {
+            if (depth == 1 && ip != "" && tid != "" && pos != "") print pos "\t" tid "\t" ip
+            if (depth == 1) { ip = ""; tid = ""; pos = "" }
+            depth--
+        }' | sort -t$'\t' -k1,1n -u
+}
+
+tab_id_for_ip() {
+    host_tabs | awk -F'\t' -v ip="$1" '$3 == ip {print $2; exit}'
+}
+
+# The tab holding a pane. Ctrl+b r looks up its own floating pane this way,
+# which finds the tab of the window that pressed the key.
+pane_tab_id() {
+    local pane="$1"
+    { zj action list-panes --all --json 2>/dev/null || true; } | awk -v want="$pane" '
+        /\{ *$/ { depth++ }
+        depth == 1 && /"id":/        { v = $0; gsub(/[^0-9]/, "", v); id = v }
+        depth == 1 && /"is_plugin":/ { plugin = ($0 ~ /true/) }
+        depth == 1 && /"tab_id":/    { v = $0; gsub(/[^0-9]/, "", v); tid = v }
+        /^ *\},? *$/ {
+            if (depth == 1 && !plugin && id == want && tid != "") { print tid; exit }
+            if (depth == 1) { id = ""; tid = ""; plugin = 0 }
+            depth--
+        }'
+}
+
+# Saves the live tab order to ips.cache. Hosts in the cache with no tab keep
+# their place at the end, so a tab closed by hand comes back on --rebuild.
+save_order_from_session() {
+    session_exists || return 0
+    local -A seen=()
+    local -a order=()
+    local ip
+    while IFS=$'\t' read -r _ _ ip; do
+        if ! valid_ip "$ip" || [[ -n "${seen[$ip]:-}" ]]; then continue; fi
+        order+=("$ip"); seen["$ip"]=1
+    done < <(host_tabs)
+    (( ${#order[@]} > 0 )) || return 0
+    lock_cache || return 1
+    read_cache
+    for ip in "${ips[@]}"; do
+        [[ -z "${seen[$ip]:-}" ]] && order+=("$ip")
+    done
+    # A host whose tab is open but no longer cached (removed by a scan that
+    # has not closed it yet) stays out.
+    local -a kept=()
+    local -A cached=()
+    for ip in "${ips[@]}"; do cached["$ip"]=1; done
+    for ip in "${order[@]}"; do [[ -n "${cached[$ip]:-}" ]] && kept+=("$ip"); done
+    ips=("${kept[@]}")
+    local rc=0
+    write_cache || rc=1
+    unlock_cache
+    return "$rc"
+}
+
+wait_for_session() {
+    local _
+    for _ in {1..100}; do
+        session_exists && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+wait_for_tab_count() {
+    local want="$1" _
+    for _ in {1..100}; do
+        (( $(live_tab_ids | wc -l) >= want )) && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+stop_session() {
+    zellij delete-session --force "$session_name" >/dev/null 2>&1 || true
     local _
     for _ in {1..50}; do
-        "${TMUX_CMD[@]}" list-sessions >/dev/null 2>&1 || return 0
-        sleep 0.02
+        session_exists || return 0
+        sleep 0.1
     done
+}
+
+start_watcher() {
+    setsid "$WATCH_SCRIPT" "$session_name" </dev/null >/dev/null 2>&1 9>&- &
+    disown 2>/dev/null || true
+}
+
+# Adds a tab for a host to the running session.
+add_host_tab() {
+    local ip="$1" user name tab_layout
+    user="${host_user[$ip]:-$default_user}"
+    name="$(resolve_hostname "$ip")"
+    prepare_tab_dir "$ip" "$user" "$name" || { echo "Warning: cannot prepare $TABS_DIR/$ip, skipping $ip" >&2; return 1; }
+    tab_layout="$STATE_DIR/tab-$ip.kdl"
+    write_tab_layout "$tab_layout" "$ip" || return 1
+    zj action new-tab --layout "$tab_layout" --name "$name" >/dev/null 2>&1 || {
+        echo "Warning: failed to create a tab for $ip ($name), skipping" >&2
+        return 1
+    }
+}
+
+close_host_tab() {
+    local ip="$1" id
+    id="$(tab_id_for_ip "$ip")"
+    if [[ -z "$id" ]]; then
+        echo "  warn: no tab found for $ip during remove. Run sshl --rebuild if it persists." >&2
+        return 0
+    fi
+    zj action close-tab-by-id "$id" 2>/dev/null || true
 }
 
 # "ip (name), ip (name)" for the hosts given, for messages that name them.
@@ -412,54 +679,33 @@ format_host_list() {
     printf '%s' "$out"
 }
 
-build_session() {
-    # Nuke the whole server, not just the base session. `kill-session
-    # -t =homelab` leaves grouped sessions (open konsoles) running with
-    # stale windows. kill-server detaches every konsole and ensures
-    # the next attach sees the fresh session.
-    "${TMUX_CMD[@]}" kill-server 2>/dev/null || true
-    wait_for_server_exit
-
+# Writes the layout and config for the cached hosts. The terminal then
+# starts the session from them.
+prepare_build() {
+    mkdir -p "$STATE_DIR" "$TABS_DIR" || { echo "Error: cannot create $STATE_DIR. Check its permissions." >&2; return 1; }
     if [[ ${#ips[@]} -eq 0 ]]; then
         echo "Error: cache is empty; nothing to build." >&2
         return 1
     fi
-
-    # Skip a failing host instead of aborting. An aborted build is never
-    # marked complete, so every later run would rebuild and fail at the
-    # same host, and the scan popup that could remove it needs a session.
-    local ip opened=false
-    local -a skipped=()
+    local ip user name
+    local -a built=() skipped=()
     for ip in "${ips[@]}"; do
-        if $opened; then
-            add_window "$ip" || skipped+=("$ip")
-        elif add_window --first "$ip"; then
-            opened=true
-            set_session_options
+        user="${host_user[$ip]:-$default_user}"
+        name="$(resolve_hostname "$ip")"
+        if prepare_tab_dir "$ip" "$user" "$name"; then
+            built+=("$ip")
         else
             skipped+=("$ip")
-            wait_for_server_exit
         fi
     done
-
-    if ! $opened; then
-        echo "Error: no host got a window, so there is no session to attach to. See the warnings above." >&2
+    if (( ${#built[@]} == 0 )); then
+        echo "Error: no host got a tab, so there is no session to start. See the warnings above." >&2
         return 1
     fi
-
-    "${TMUX_CMD[@]}" select-window -t "$session_name:^"
-    # Set last so an aborted build leaves the marker unset. The next
-    # session_is_healthy check then forces a clean rebuild.
-    "${TMUX_CMD[@]}" set-option -g @build_complete 1
-
     if (( ${#skipped[@]} > 0 )); then
         echo "Skipped ${#skipped[@]} host(s): $(format_host_list "${skipped[@]}"). Fix the cause above and run 'sshl --rebuild' to retry." >&2
     fi
-}
-
-# Update @cache_mtime after popup-driven cache writes so the status
-# bar reflects the new write time.
-refresh_session_options() {
-    session_exists || return 0
-    update_cache_mtime_option
+    ips=("${built[@]}")
+    write_zellij_config "$STATE_DIR/config.kdl" || return 1
+    write_layout "$STATE_DIR/layout.kdl" "${ips[@]}" || return 1
 }

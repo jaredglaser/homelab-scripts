@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
-# Report remote-host uptime + pending package updates for the tmux status bar.
-# Invoked via:  host-info.sh [-f] <user> <ip>
-# Output: one short line, e.g. "up 3d14h · updates 7 · 12m"
+# Prints one line of facts about a host for the sshl status bar, such as
+# "pve1 · up 3d14h · updates 7 · 12m".
 #
-# Fetches run async: the script returns immediately with either cached
-# data (possibly stale) or a loading placeholder, while SSH fires in a
-# backgrounded subshell. A marker file prevents duplicate concurrent
-# fetches and also drives the in-flight spinner animation. Cached
-# results live in ${TMPDIR:-/tmp}/tmux-homelab-info/<ip> with a 24h TTL.
-# -f bypasses the TTL and triggers an immediate refetch.
+#   host-info.sh [-f] --tab <ip>   a host tab's status bar
+#   host-info.sh [-f] --pane       the host of the tab holding this pane (Ctrl+b r)
+#   host-info.sh [-f] <user> <ip>
+#   host-info.sh --hosts <session>   "3 hosts", for the status bar
+#   host-info.sh --health <session>  "dead 0 · clients 1", for the status bar
+#
+# Returns at once with cached facts. When they are older than a day (or five
+# minutes after a failed fetch), one login fetches new ones in the background.
+# -f fetches now whatever the age.
 set -euo pipefail
+
+source "$(dirname "${BASH_SOURCE[0]}")/sshl-lib.sh"
 
 force=false
 if [[ "${1:-}" == "-f" ]]; then
@@ -17,13 +21,74 @@ if [[ "${1:-}" == "-f" ]]; then
     shift
 fi
 
-user="${1:-}"
-ip="${2:-}"
-
-if [[ -z "$ip" || -z "$user" ]]; then
-    echo ""
+# Every tab's bar asks for these every few seconds. One caller at a time
+# counts, at most every 4 seconds, and the rest read its answer: each count
+# is a Zellij CLI call, and 20 tabs asking for their own would load the server.
+if [[ "${1:-}" == "--hosts" || "${1:-}" == "--health" ]]; then
+    session_name="${2:-}"
+    valid_name "$session_name" && mkdir -p "$STATE_DIR" 2>/dev/null || exit 0
+    stats="$STATE_DIR/bar-stats-$session_name"
+    if [[ ! -f "$stats" ]] || (( $(date +%s) - $(stat -c %Y "$stats" 2>/dev/null || echo 0) >= 4 )); then
+        (
+            flock -n 8 || exit 0
+            hosts=$(host_tabs | cut -f3 | sort -u | grep -c . || true)
+            dead=$({ zj action list-panes --all --json 2>/dev/null || true; } | grep -c '"exited": true' || true)
+            clients=$({ zj action list-clients 2>/dev/null || true; } | tail -n +2 | grep -c . || true)
+            printf '%s\t%s\t%s\n' "$hosts" "$dead" "$clients" > "$stats.tmp.$$" && mv "$stats.tmp.$$" "$stats"
+        ) 8>"$stats.lock"
+    fi
+    IFS=$'\t' read -r hosts dead clients < "$stats" 2>/dev/null || exit 0
+    if [[ "$1" == "--health" ]]; then
+        echo "dead $dead · clients $clients"
+    elif (( hosts == 1 )); then
+        echo "1 host"
+    else
+        echo "$hosts hosts"
+    fi
     exit 0
 fi
+
+user="" ip="" name="" in_bar=false
+# Only the bar reads colour markup. The Ctrl+b r pane prints plain text.
+[[ "${1:-}" == "--tab" ]] && in_bar=true
+if [[ "${1:-}" == "--pane" ]]; then
+    session_name="${ZELLIJ_SESSION_NAME:-}"
+    valid_name "$session_name" && [[ "${ZELLIJ_PANE_ID:-}" =~ ^[0-9]+$ ]] || exit 0
+    tab="$(pane_tab_id "$ZELLIJ_PANE_ID")"
+    [[ -n "$tab" ]] || exit 0
+    ip="$(host_tabs | awk -F'\t' -v t="$tab" '$2 == t {print $3; exit}')"
+    set -- --tab "$ip"
+fi
+if [[ "${1:-}" == "--tab" ]]; then
+    ip="${2:-}"
+    # A tab that is not a host's has nothing to show.
+    valid_ip "$ip" && [[ -f "$TABS_DIR/$ip/host" ]] || exit 0
+    IFS=$'\t' read -r _ user name < "$TABS_DIR/$ip/host" || true
+else
+    user="${1:-}"
+    ip="${2:-}"
+fi
+
+valid_ip "$ip" && valid_user "$user" || exit 0
+valid_name "${name:-}" || name="$ip"
+shown="$name"
+# The bar draws the name in its accent colour, as the tmux version did.
+$in_bar && shown="#[bg=$BAR_MID,fg=$BAR_ACCENT]$name#[bg=$BAR_MID,fg=$BAR_TEXT]"
+
+if ! command -v flock &>/dev/null; then
+    echo "host-info: needs flock. Install util-linux."
+    exit 0
+fi
+
+cache_dir="$STATE_DIR/host-info"
+if ! mkdir -p "$cache_dir" 2>/dev/null || [[ ! -w "$cache_dir" ]]; then
+    echo "host-info: cannot write to $cache_dir. Check its permissions."
+    exit 0
+fi
+cache="$cache_dir/$ip"
+lock="$cache.lock"
+ttl=86400
+retry_ttl=300
 
 format_age() {
     local s=$1
@@ -34,8 +99,6 @@ format_age() {
     fi
 }
 
-# Uptime uses a longer form ("3d14h", "2h15m", "47m") since it's the
-# primary content of the segment, not a freshness hint.
 format_uptime() {
     local s=$1
     local d=$((s/86400))
@@ -47,27 +110,24 @@ format_uptime() {
     fi
 }
 
-cache_dir="${TMPDIR:-/tmp}/tmux-homelab-info"
-mkdir -p "$cache_dir"
-cache="$cache_dir/$ip"
-marker="$cache.refreshing"
-# 24 hours. Once a day is plenty for update-count drift. The refresh
-# button (-f) bypasses this whenever you want a right-now check.
-ttl=86400
-
-spinner_frame() {
-    local f=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
-    printf '%s' "${f[$(( $(date +%s) % 10 ))]}"
+# 0 when the cache is young enough to skip a fetch. A failed fetch ("?")
+# is retried after five minutes instead of a day.
+cache_is_fresh() {
+    [[ -f "$cache" ]] || return 1
+    local mtime up=""
+    mtime=$(stat -c %Y "$cache" 2>/dev/null || echo 0)
+    IFS=$'\t' read -r up _ < "$cache" 2>/dev/null || true
+    local limit=$ttl
+    [[ "$up" == "?" ]] && limit=$retry_ttl
+    (( $(date +%s) - mtime < limit ))
 }
 
 remote=$(cat <<'REMOTE'
-# Raw uptime in seconds. Caller formats and projects it locally so the
-# display can tick between fetches without a round-trip.
 up_sec=$(awk '{print int($1)}' /proc/uptime 2>/dev/null)
 [ -z "$up_sec" ] && up_sec="?"
 
-# Privilege-aware apt-update helper. Root runs it directly. Non-root
-# tries passwordless sudo (-n) and falls through silently if it can't.
+# Root runs apt-get update directly. Non-root tries passwordless sudo and
+# falls through silently when it can't.
 sync_apt() {
     if [ "$(id -u)" = "0" ]; then
         apt-get update -qq >/dev/null 2>&1 || true
@@ -80,110 +140,56 @@ if command -v apt >/dev/null 2>&1; then
     sync_apt
     n=$(apt list --upgradable 2>/dev/null | tail -n +2 | wc -l)
 elif command -v checkupdates >/dev/null 2>&1; then
-    # checkupdates uses its own private sync dir, syncs on its own.
     n=$(checkupdates 2>/dev/null | wc -l)
 elif command -v pacman >/dev/null 2>&1; then
     n=$(pacman -Qu 2>/dev/null | wc -l)
 elif command -v dnf >/dev/null 2>&1; then
-    # dnf check-update refreshes metadata on its own when stale.
     n=$(dnf -q check-update 2>/dev/null | awk 'NF && !/^(Last|Loaded|Obsoleting)/' | wc -l)
 else
     n="?"
 fi
 
-printf '%s\t%s\n' "$up_sec" "$n"
+printf 'SSHL_INFO\t%s\t%s\n' "$up_sec" "$n"
 REMOTE
 )
 
-# Fetch remote data in the background. The marker both serializes
-# concurrent fetch attempts (one per IP) AND signals the spinner path.
-async_fetch() {
-    if [[ -f "$marker" ]]; then
-        local marker_age=$(( $(date +%s) - $(stat -c %Y "$marker" 2>/dev/null || echo 0) ))
-        (( marker_age <= 30 )) && return
-        rm -f "$marker"
+# One login per host at a time, however many tabs or windows ask. A
+# background fetch gives way to one already running, and -f waits its turn.
+fetch_facts() {
+    exec 7>"$lock"
+    if $force; then
+        flock -w 130 7 || return 0
+    else
+        flock -n 7 || return 0
+        cache_is_fresh && return 0
     fi
-    ( set -C; > "$marker" ) 2>/dev/null || return
-    trap 'rm -f "$marker"; tmux -L homelab set -g status-interval 5 2>/dev/null || true' EXIT
-    (
-        local o
-        o=$(ssh -o BatchMode=yes \
-                -o ConnectTimeout=2 \
-                -o StrictHostKeyChecking=accept-new \
-                -o LogLevel=ERROR \
-                "$user@$ip" "$remote" 2>"${cache}.err") || o=$'?\t?'
-        local tmp="${cache}.tmp.$$"
-        printf '%s\n' "$o" > "$tmp" && mv "$tmp" "$cache" || rm -f "$tmp"
-    ) &
-    disown 2>/dev/null || true
+    # The overall limit frees the lock when a host stops answering mid-fetch.
+    out=$(timeout 120 ssh "${SSH_BATCH_OPTS[@]}" "$user@$ip" "$remote" 2>/dev/null) || out=""
+    line="$(printf '%s\n' "$out" | sed -n 's/^SSHL_INFO\t//p' | head -n1)"
+    [[ "$line" =~ ^([0-9]+|\?)$'\t'([0-9]+|\?)$ ]] || line=$'?\t?'
+    tmp="$cache.tmp.$$"
+    if ! { printf '%s\n' "$line" > "$tmp" && mv "$tmp" "$cache"; }; then rm -f "$tmp"; fi
 }
 
+# Refresh facts runs in a pane that closes when this script exits, and
+# Zellij kills whatever that pane started, so -f waits for its fetch.
 if $force; then
-    rm -f "$cache"
-    # Bump status-interval so the spinner animates at 1Hz instead of
-    # ticking once every 5s like the normal cadence.
-    tmux -L homelab set -g status-interval 1 2>/dev/null || true
+    ( fetch_facts ) </dev/null >/dev/null 2>&1
+elif ! cache_is_fresh; then
+    ( fetch_facts ) </dev/null >/dev/null 2>&1 &
+    disown 2>/dev/null || true
 fi
 
-need_fetch=true
+up_at_fetch="?" updates="?"
 if [[ -f "$cache" ]]; then
-    mtime=$(stat -c %Y "$cache" 2>/dev/null || echo 0)
-    # Use a shorter effective TTL when uptime is unknown (up_sec == "?").
-    # Without this, a transient SSH blip pins the host as unknown for the
-    # full 24h. 5m recovers quickly from a network glitch but avoids
-    # hammering a host that's genuinely down.
-    cached_up=""
-    IFS=$'\t' read -r cached_up _ < "$cache" 2>/dev/null || true
-    if [[ "$cached_up" == "?" ]]; then
-        effective_ttl=300
-    else
-        effective_ttl=$ttl
-    fi
-    if (( $(date +%s) - mtime < effective_ttl )); then
-        need_fetch=false
-    fi
+    IFS=$'\t' read -r up_at_fetch updates < "$cache" || true
 fi
 
-# Every real fetch refreshes the remote's package metadata. Otherwise
-# `apt list --upgradable` reports stale/empty counts on a fresh host,
-# and the user sees "0 updates" until they manually click refresh. The
-# TTL above (24 h) bounds how often we pay this cost.
-
-if $need_fetch; then
-    async_fetch
-fi
-
-# If we've never fetched this host, the cache file doesn't exist yet.
-# Show a loading indicator rather than blocking tmux or outputting
-# empty. The background fetch will populate the cache shortly.
-if [[ ! -f "$cache" ]]; then
-    printf '#[fg=colour208]%s#[fg=colour252] loading…\n' "$(spinner_frame)"
+if [[ ! "$up_at_fetch" =~ ^[0-9]+$ ]]; then
+    echo "$shown: no facts yet. Retrying in 5 minutes, or right-click its pane for Refresh facts."
     exit 0
 fi
 
-# Uptime and age both derive from cache mtime so they tick every poll.
-IFS=$'\t' read -r up_at_fetch updates < "$cache" || { up_at_fetch='?'; updates='?'; }
 mtime=$(stat -c %Y "$cache" 2>/dev/null || date +%s)
 age=$(( $(date +%s) - mtime ))
-
-# Guard against a non-numeric up_at_fetch value (corrupt or manually-written cache).
-if [[ "$up_at_fetch" != "?" && ! "$up_at_fetch" =~ ^[0-9]+$ ]]; then
-    rm -f "$cache"
-    up_at_fetch="?"
-    updates="?"
-fi
-
-if [[ "$up_at_fetch" == "?" ]]; then
-    up_display="?"
-else
-    up_display=$(format_uptime $((up_at_fetch + age)))
-fi
-
-# Any fetch in flight (refresh click OR natural async fetch) replaces
-# the updates count with an animated spinner frame. The frame index is
-# driven by wall-clock seconds so consecutive polls pick up new frames.
-if [[ -f "$marker" ]] && ! $force; then
-    updates="#[fg=colour208]$(spinner_frame)#[fg=colour252]"
-fi
-
-printf 'up %s · updates %s · %s\n' "$up_display" "$updates" "$(format_age "$age")"
+printf '%s · up %s · updates %s · %s\n' "$shown" "$(format_uptime $((up_at_fetch + age)))" "$updates" "$(format_age "$age")"
