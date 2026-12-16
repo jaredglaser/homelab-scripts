@@ -55,7 +55,14 @@ Host facts are fetched with one login per host at a time, once a day, every 5 mi
 
 ## Status bar
 
-The status bar is the [zjstatus](https://github.com/dj95/zjstatus) plugin, v0.25.0, loaded from its release page. The first time it loads, Zellij asks for its permissions in each host's tab: click the status bar there and press `y`. Zellij remembers the answer after that. To use a copy you downloaded yourself, set `zjstatus=file:/path/to/zjstatus.wasm` in `config`.
+The status bar has two rows, in the colours of the tmux version:
+
+- **Top:** the session name, the host tabs (the active one in orange), the host's address, how many hosts the session has, and the time.
+- **Bottom:** the host's name in orange, its uptime, pending updates and how old those facts are, then how many panes have exited (`dead`) and how many terminals are attached (`clients`).
+
+The tmux version's ↻ refresh button is not on the bar, because zjstatus cannot run a command on a click. Use `Ctrl+b r` instead.
+
+Both rows are the [zjstatus](https://github.com/dj95/zjstatus) plugin, v0.25.0, loaded from its release page. The first time it loads, Zellij asks for its permissions in each host's tab: click a status bar row there and press `y`. Zellij remembers the answer after that. To use a copy you downloaded yourself, set `zjstatus=file:/path/to/zjstatus.wasm` in `config`.
 
 ## Configuration
 

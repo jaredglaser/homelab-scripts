@@ -100,7 +100,7 @@ wait_for_fetch() {
     [ "$(cat "$(info_cache 192.0.2.1)")" = $'?\t?' ]
 }
 
-@test "host-info: --tab or --pane with nothing to read prints nothing" {
+@test "host-info: --tab, --pane or --hosts with nothing to read prints nothing" {
     run "$SSHL_SRC/host-info.sh" --tab 192.0.2.1
     [ "$status" -eq 0 ]
     [ -z "$output" ]
@@ -110,6 +110,9 @@ wait_for_fetch() {
     [ "$status" -eq 0 ]
     [ -z "$output" ]
     ZELLIJ_SESSION_NAME='bad"name' ZELLIJ_PANE_ID=0 run "$SSHL_SRC/host-info.sh" -f --pane
+    [ -z "$output" ]
+    run "$SSHL_SRC/host-info.sh" --hosts 'bad"name'
+    [ "$status" -eq 0 ]
     [ -z "$output" ]
     [ "$(fact_logins)" -eq 0 ]
 }

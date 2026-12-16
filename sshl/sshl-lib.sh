@@ -14,6 +14,10 @@ STATE_DIR="${SSHL_STATE_OVERRIDE:-${XDG_STATE_HOME:-$HOME/.local/state}/sshl}"
 TABS_DIR="${STATE_DIR}/tabs"
 ZELLIJ_MIN_VERSION="0.46.0"
 ZJSTATUS_DEFAULT="https://github.com/dj95/zjstatus/releases/download/v0.25.0/zjstatus.wasm"
+# The status bar and frame colours of the tmux version (colour236, 238, 244,
+# 252, 208 and 114).
+BAR_DARK="#303030" BAR_MID="#444444" BAR_DIM="#808080" BAR_TEXT="#d0d0d0"
+BAR_ACCENT="#ff8700" BAR_OK="#87d787"
 
 # Shared by every ssh that runs without a person watching (hostname lookup,
 # host facts), so a host that asks for a password fails fast instead of hanging.
@@ -416,23 +420,44 @@ EOF
 
 # Each tab gets its own bar that names its host. A shared bar would have to
 # ask which tab is active, and with two windows open Zellij marks both.
+# Two rows, in the colours of the tmux version: the tabs, then the host.
 status_bar_kdl() {
     local ip="$1"
     cat <<EOF
         pane size=1 borderless=true {
             plugin location=$(kdl_str "$zjstatus") {
-                format_left   "{mode}{tabs}"
-                format_right  "{command_facts}"
-                format_space  ""
+                format_left   "{mode}#[bg=$BAR_ACCENT,fg=$BAR_DARK,bold]  {session}  #[bg=$BAR_DARK]  {tabs}"
+                format_right  "#[bg=$BAR_DARK,fg=$BAR_DIM]$ip   #[bg=$BAR_DARK,fg=$BAR_OK]●#[bg=$BAR_DARK,fg=$BAR_TEXT] {command_hosts}   {command_clock}  "
+                format_space  "#[bg=$BAR_DARK]"
                 hide_frame_for_single_pane "false"
                 mode_normal   ""
-                mode_tmux     "#[bg=#ffc387,fg=#000000] PREFIX "
-                tab_normal    "#[fg=#6C7086] {name} "
-                tab_active    "#[fg=#ffc387,bold] {name} "
+                mode_tmux     "#[bg=$BAR_TEXT,fg=$BAR_DARK,bold] PREFIX "
+                tab_normal    "#[bg=$BAR_DARK,fg=$BAR_DIM]  {index} · {name}  "
+                tab_active    "#[bg=$BAR_ACCENT,fg=$BAR_DARK,bold]  {index} · {name}  "
+                command_hosts_command    $(kdl_str "$INFO_SCRIPT --hosts $session_name")
+                command_hosts_format     "#[bg=$BAR_DARK,fg=$BAR_TEXT]{stdout}"
+                command_hosts_interval   "5"
+                command_hosts_rendermode "static"
+                command_clock_command    $(kdl_str "date '+%-l:%M %p'")
+                command_clock_format     "#[bg=$BAR_DARK,fg=$BAR_TEXT]{stdout}"
+                command_clock_interval   "10"
+                command_clock_rendermode "static"
+            }
+        }
+        pane size=1 borderless=true {
+            plugin location=$(kdl_str "$zjstatus") {
+                format_left   "#[bg=$BAR_MID,fg=$BAR_TEXT]  {command_facts}"
+                format_right  "#[bg=$BAR_MID,fg=$BAR_TEXT]{command_health}  "
+                format_space  "#[bg=$BAR_MID]"
+                hide_frame_for_single_pane "false"
                 command_facts_command    $(kdl_str "$INFO_SCRIPT --tab $ip")
-                command_facts_format     "#[fg=#9399B2] {stdout} "
+                command_facts_format     "#[bg=$BAR_MID,fg=$BAR_TEXT]{stdout}"
                 command_facts_interval   "5"
-                command_facts_rendermode "static"
+                command_facts_rendermode "dynamic"
+                command_health_command    $(kdl_str "$INFO_SCRIPT --health $session_name")
+                command_health_format     "#[bg=$BAR_MID,fg=$BAR_TEXT]{stdout}"
+                command_health_interval   "5"
+                command_health_rendermode "static"
             }
         }
 EOF
@@ -480,6 +505,20 @@ show_startup_tips false
 show_release_notes false
 pane_frames true
 mouse_mode true
+theme "sshl"
+
+themes {
+    sshl {
+        frame_selected {
+            base 255 135 0
+            background 0
+            emphasis_0 255 135 0
+            emphasis_1 208 208 208
+            emphasis_2 128 128 128
+            emphasis_3 128 128 128
+        }
+    }
+}
 
 keybinds {
     tmux {

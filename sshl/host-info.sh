@@ -5,6 +5,8 @@
 #   host-info.sh [-f] --tab <ip>   a host tab's status bar
 #   host-info.sh [-f] --pane       the host of the tab holding this pane (Ctrl+b r)
 #   host-info.sh [-f] <user> <ip>
+#   host-info.sh --hosts <session>   "3 hosts", for the status bar
+#   host-info.sh --health <session>  "dead 0 · clients 1", for the status bar
 #
 # Returns at once with cached facts. When they are older than a day (or five
 # minutes after a failed fetch), one login fetches new ones in the background.
@@ -19,7 +21,36 @@ if [[ "${1:-}" == "-f" ]]; then
     shift
 fi
 
-user="" ip="" name=""
+# Every tab's bar asks for these every few seconds. One caller at a time
+# counts, at most every 4 seconds, and the rest read its answer: each count
+# is a Zellij CLI call, and 20 tabs asking for their own would load the server.
+if [[ "${1:-}" == "--hosts" || "${1:-}" == "--health" ]]; then
+    session_name="${2:-}"
+    valid_name "$session_name" && mkdir -p "$STATE_DIR" 2>/dev/null || exit 0
+    stats="$STATE_DIR/bar-stats-$session_name"
+    if [[ ! -f "$stats" ]] || (( $(date +%s) - $(stat -c %Y "$stats" 2>/dev/null || echo 0) >= 4 )); then
+        (
+            flock -n 8 || exit 0
+            hosts=$(host_tabs | cut -f3 | sort -u | grep -c . || true)
+            dead=$({ zj action list-panes --all --json 2>/dev/null || true; } | grep -c '"exited": true' || true)
+            clients=$({ zj action list-clients 2>/dev/null || true; } | tail -n +2 | grep -c . || true)
+            printf '%s\t%s\t%s\n' "$hosts" "$dead" "$clients" > "$stats.tmp.$$" && mv "$stats.tmp.$$" "$stats"
+        ) 8>"$stats.lock"
+    fi
+    IFS=$'\t' read -r hosts dead clients < "$stats" 2>/dev/null || exit 0
+    if [[ "$1" == "--health" ]]; then
+        echo "dead $dead · clients $clients"
+    elif (( hosts == 1 )); then
+        echo "1 host"
+    else
+        echo "$hosts hosts"
+    fi
+    exit 0
+fi
+
+user="" ip="" name="" in_bar=false
+# Only the bar reads colour markup. The Ctrl+b r pane prints plain text.
+[[ "${1:-}" == "--tab" ]] && in_bar=true
 if [[ "${1:-}" == "--pane" ]]; then
     session_name="${ZELLIJ_SESSION_NAME:-}"
     valid_name "$session_name" && [[ "${ZELLIJ_PANE_ID:-}" =~ ^[0-9]+$ ]] || exit 0
@@ -40,6 +71,9 @@ fi
 
 valid_ip "$ip" && valid_user "$user" || exit 0
 valid_name "${name:-}" || name="$ip"
+shown="$name"
+# The bar draws the name in its accent colour, as the tmux version did.
+$in_bar && shown="#[bg=$BAR_MID,fg=$BAR_ACCENT]$name#[bg=$BAR_MID,fg=$BAR_TEXT]"
 
 if ! command -v flock &>/dev/null; then
     echo "host-info: needs flock. Install util-linux."
@@ -152,10 +186,10 @@ if [[ -f "$cache" ]]; then
 fi
 
 if [[ ! "$up_at_fetch" =~ ^[0-9]+$ ]]; then
-    echo "$name: no facts yet. Retrying in 5 minutes, or right-click its pane for Refresh facts."
+    echo "$shown: no facts yet. Retrying in 5 minutes, or right-click its pane for Refresh facts."
     exit 0
 fi
 
 mtime=$(stat -c %Y "$cache" 2>/dev/null || date +%s)
 age=$(( $(date +%s) - mtime ))
-printf '%s · up %s · updates %s · %s\n' "$name" "$(format_uptime $((up_at_fetch + age)))" "$updates" "$(format_age "$age")"
+printf '%s · up %s · updates %s · %s\n' "$shown" "$(format_uptime $((up_at_fetch + age)))" "$updates" "$(format_age "$age")"
