@@ -38,7 +38,7 @@ load test_helper
     seed u.pm
     run "$SCRIPT"
     [ "$status" -eq 0 ]
-    [[ "$output" == *"APPLIED - patched $FILE to add -L flag. To undo, run apt-get install --reinstall libpve-storage-perl."* ]]
+    [[ "$output" == *"APPLIED - patched $FILE to add -L flag. To undo, remove /etc/apt/apt.conf.d/99-pve-zfs-large-block-patch, then run apt-get install --reinstall libpve-storage-perl."* ]]
 }
 
 @test "patching replaces the file instead of rewriting it in place" {
@@ -145,13 +145,25 @@ load test_helper
     [[ "$output" == *"broken symlink"* ]]
 }
 
-@test "a sed failure gives the FAILED line with the reinstall step" {
+@test "a file that cannot be written is reported as unchanged" {
     seed u.pm
     chmod 500 "$PATCH_TMP/root"
     run "$SCRIPT"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"FAILED - $FILE is not correctly patched. Run apt-get install --reinstall libpve-storage-perl to restore it, then review manually."* ]]
+    [[ "$output" == *"FAILED - cannot write $FILE, so nothing was changed. Check that the disk is not full or read-only, then run this script again."* ]]
+    [[ "$output" != *"--reinstall"* ]]
     diff "$FIXTURES/u.pm" "$FILE"
+    grep -q "^daemon.err cannot write" "$FAKE_SYSLOG"
+}
+
+@test "a patch that fails its check gives the FAILED line with the reinstall step" {
+    seed u.pm
+    mkdir "$PATCH_TMP/bin"
+    printf '#!/bin/sh\nexit 0\n' > "$PATCH_TMP/bin/sed"
+    chmod +x "$PATCH_TMP/bin/sed"
+    PATH="$PATCH_TMP/bin:$PATH" run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED - $FILE is not correctly patched. Run apt-get install --reinstall libpve-storage-perl to restore it, then review manually."* ]]
 }
 
 @test "a target that is not a regular file is named as such" {
@@ -234,7 +246,7 @@ load test_helper
     run "$SCRIPT"
     [ "$status" -eq 1 ]
     [[ "$output" == *"WARNING - $FILE has another send call without -L: my \$other = ['zfs', 'send', '-Rpvw'];"* ]]
-    [[ "$output" == *"The known send call was patched to add -L."* ]]
+    [[ "$output" == *"The known send call was patched to add -L. To undo, remove /etc/apt/apt.conf.d/99-pve-zfs-large-block-patch, then run apt-get install --reinstall libpve-storage-perl."* ]]
     grep -qF "['zfs', 'send', '-RpvUL']" "$FILE"
 }
 
@@ -278,6 +290,73 @@ load test_helper
     [ "$status" -eq 1 ]
     [[ "$output" == *"WARNING"* ]]
     [[ "$output" != *"NOTICE"* ]]
+}
+
+@test "a package copy whose send call is split over lines is a WARNING, not a NOTICE" {
+    printf "my \$cmd = [\n    'zfs', 'send', '-RpvU',\n];\n" > "$FILE"
+    package_ships_current_file
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"does not contain expected pattern"* ]]
+    [[ "$output" != *"NOTICE"* ]]
+}
+
+@test "-L outside the send call, or inside another flag, does not count" {
+    local line
+    for line in \
+        "my \$cmd = ['zfs', 'send', '-Rpvw']; # TODO add '-L'" \
+        "my \$cmd = ['zfs', 'send', # add '-L' here" \
+        "my \$cmd = ['zfs', 'send', '-Rpvw']; push @\$log, '-L';" \
+        "my \$cmd = ['zfs', 'send', '-Rpvw']; my \$other = ['zfs', 'send', '-RpvwL'];" \
+        "my \$cmd = ['zfs', 'send', '-Rpvw', '-oLABEL'];"; do
+        printf '%s\n' "$line" > "$FILE"
+        package_ships_current_file
+        run "$SCRIPT"
+        [ "$status" -eq 1 ] || { echo "status $status for: $line"; return 1; }
+        [[ "$output" == *"does not contain expected pattern"* ]]
+    done
+}
+
+@test "a second send call with -L only in a trailing comment is a WARNING" {
+    printf "my \$cmd = ['zfs', 'send', '-RpvUL'];\nmy \$other = ['zfs', 'send', '-Rpvw']; # not '-L'\n" > "$FILE"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"has another send call without -L: my \$other"* ]]
+}
+
+@test "a send call in a comment line gives no WARNING" {
+    printf "    # was ['zfs', 'send', '-Rpv']\n" > "$FILE"
+    cat "$FIXTURES/u.pm" >> "$FILE"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"APPLIED"* ]]
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK - patch already present"* ]]
+    package_ships_current_file
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NOTICE"* ]]
+}
+
+@test "a send call with -L in a comment line does not count as Proxmox shipping -L" {
+    printf "# ['zfs', 'send', '-RpvwL']\nmy \$cmd = build_send();\n" > "$FILE"
+    package_ships_current_file
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"NOTICE"* ]]
+}
+
+@test "a file edited by hand to use --large-block is still a WARNING" {
+    seed u.pm
+    package_ships_current_file
+    printf "my \$cmd = ['zfs', 'send', '-RpvU', '--large-block'];\n" > "$FILE"
+    cp "$FILE" "$PATCH_TMP/before"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"WARNING - $FILE does not contain expected pattern."* ]]
+    [[ "$output" == *"The known send call was not found, so nothing was patched."* ]]
+    diff "$PATCH_TMP/before" "$FILE"
 }
 
 @test "failures reach syslog" {

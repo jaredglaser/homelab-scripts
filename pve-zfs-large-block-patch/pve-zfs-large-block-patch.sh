@@ -12,7 +12,7 @@
 # /etc/apt/apt.conf.d/99-pve-zfs-large-block-patch
 #
 # The hook discards the exit code, so failures also go to syslog under the tag
-# pve-zfs-L-patch. The _OVERRIDE variables exist for the test suite.
+# pve-zfs-L-patch. PVE_ZFS_PATCH_FILE_OVERRIDE exists for the test suite.
 
 set -u
 
@@ -22,6 +22,10 @@ PKG_PATH="usr/share/perl5/PVE/Storage/ZFSPoolPlugin.pm"
 HOOK_FILE="/etc/apt/apt.conf.d/99-pve-zfs-large-block-patch"
 PKG="libpve-storage-perl"
 SELF="$0"
+# Reinstalling with the hook still in place would patch the file again.
+UNDO="To undo, remove $HOOK_FILE, then run apt-get install --reinstall $PKG."
+# Only the zfs send flags that take no value, so -oLABEL does not count as -L.
+LARGE_BLOCK_SEND="\['zfs', 'send'[^]#]*('-[DLPRUVbcehnpsvw]*L[DLPRUVbcehnpsvw]*'|'--large-block')"
 
 if [ -t 2 ]; then
     RED=$'\e[31m'; GREEN=$'\e[32m'; YELLOW=$'\e[33m'; BOLD=$'\e[1m'; RESET=$'\e[0m'
@@ -67,10 +71,7 @@ has_pattern() {
 }
 
 has_large_block_send() {
-    local rc
-    grep -E -- "\['zfs', 'send'.*('-[A-Za-z]*L[A-Za-z]*'|'--large-block')" "$FILE" >/dev/null; rc=$?
-    [ "$rc" -le 1 ] && return "$rc"
-    fail "cannot read $FILE (grep exit $rc). Check permissions and disk health."
+    grep -Ev '^[[:space:]]*#' "$FILE" | grep -E -- "$LARGE_BLOCK_SEND" >/dev/null
 }
 
 # True only when the file is byte-for-byte the copy the package shipped.
@@ -84,9 +85,9 @@ is_package_copy() {
     [ "${got%% *}" = "$want" ]
 }
 
+# Strips the calls that have the flag, then prints the first line with a call left.
 first_send_without_large_block() {
-    grep -F -- "['zfs', 'send'" "$FILE" \
-        | grep -Ev -- "'-[A-Za-z]*L[A-Za-z]*'|'--large-block'" | head -1
+    sed -nE "/^[[:space:]]*#/d; h; s/$LARGE_BLOCK_SEND//g; /\['zfs', 'send'/{g;p;q}" "$FILE"
 }
 
 # Upstream may add a second send call next to the one this script knows.
@@ -99,7 +100,7 @@ warn_if_other_send_lacks_large_block() {
          "Replication for >128K recordsize datasets may be broken."
 }
 
-require grep sed awk md5sum dpkg-query dpkg head
+require grep sed awk md5sum dpkg-query dpkg
 
 pkg_state=""
 pkg_ver=""
@@ -176,12 +177,14 @@ fi
 
 # Apply the patch. sed -i replaces the path it is given. --follow-symlinks
 # resolves the symlink first.
-if ! sed -i --follow-symlinks "$SED_EXPR" "$FILE" \
-   || has_pattern "$ORIGINAL_PATTERN" || ! has_pattern "$TARGET_PATTERN"; then
+if ! sed -i --follow-symlinks "$SED_EXPR" "$FILE"; then
+    fail "cannot write $FILE, so nothing was changed. Check that the disk is not full or read-only, then run this script again."
+fi
+if has_pattern "$ORIGINAL_PATTERN" || ! has_pattern "$TARGET_PATTERN"; then
     fail "$FILE is not correctly patched. Run apt-get install --reinstall $PKG to restore it, then review manually."
 fi
 
-warn_if_other_send_lacks_large_block "The known send call was patched to add -L. To undo, run apt-get install --reinstall $PKG."
+warn_if_other_send_lacks_large_block "The known send call was patched to add -L. $UNDO"
 
-echo "${prefix} ${YELLOW}APPLIED${RESET} - patched $FILE to add -L flag. To undo, run apt-get install --reinstall $PKG." >&2
+echo "${prefix} ${YELLOW}APPLIED${RESET} - patched $FILE to add -L flag. $UNDO" >&2
 exit 0

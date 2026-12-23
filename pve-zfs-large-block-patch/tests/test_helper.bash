@@ -5,8 +5,8 @@ setup() {
     TEST_BIN="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)/bin"
 
     PATCH_TMP="$(mktemp -d)"
-    # The script falls back to the real /usr/share/perl5 path when the overrides
-    # are empty, which is what an empty PATCH_TMP produces.
+    # The script falls back to the real /usr/share/perl5 path when the override
+    # is empty.
     [ -d "$PATCH_TMP" ] || { echo "mktemp -d failed" >&2; return 1; }
     mkdir -p "$PATCH_TMP/root"
 
