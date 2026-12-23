@@ -89,14 +89,15 @@ steady() {
     until_ok 10 shows shell "$IP_pve01" '~#'
     on "$ID_pve01" pkill -f '^sshd: root'
     until_ok 5 shows shell "$IP_pve01" 'Trying again in'
+    refute shows shell "$IP_pve01" '~#'
     # A kitty that stands still while tmux attaches, as on a PC under load.
     kitty="$(pgrep -f -- "^kitty --listen-on unix:$T/state")"
     kill -STOP "$kitty"
     until_ok 15 eval '[[ -n "$(on "$ID_pve01" tmux -L sshl list-clients)" ]]'
     sleep 1.5
     kill -CONT "$kitty"
-    until_ok 5 is pve01 tab_title "$IP_pve01"
-    type_text 'echo $((40+2))-back'
-    key Return
+    # tmux asks before it draws, so kitty has answered once the prompt is back.
+    until_ok 5 shows shell "$IP_pve01" '~#'
+    send "$IP_pve01" 'echo $((40+2))-back\n'
     until_ok 5 shows shell "$IP_pve01" '~# echo $((40+2))-back 42-back'
 }
