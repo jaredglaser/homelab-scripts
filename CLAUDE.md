@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-A collection of bash scripts for monitoring and automating tasks in a homelab environment. Each script lives in its own subdirectory with its own config, README, and supporting files.
+A collection of bash scripts for monitoring and automating tasks in a homelab environment. Each script lives in its own subdirectory with its own README, supporting files, and a config if it needs one.
 
 **System assumptions**: KDE desktop.
 
@@ -12,8 +12,8 @@ Each script lives in its own subdirectory:
 
 ```
 <script-name>/
-  <script-name>       # main executable
-  config.example      # committed template (actual config is gitignored)
+  <script-name>[.sh]  # main executable
+  config.example      # if it needs a config: committed template (actual config is gitignored)
   *.conf              # any supporting config files
   *.sh                # helper scripts
 ```
@@ -74,7 +74,7 @@ A test fails when the line it covers is removed, and does not stub the tool it c
 
 A session orchestrating this repo with homelab-manager's `orchestrate` skill uses these proof types and commands, not that skill's.
 
-- `bats`: a named test via `bats --tap`. A skip is not a pass. It fails with the change reverted. A must-not-change test passes on head and base.
+- `bats`: a named test via `bats --tap`. A skip is not a pass. The test fails with the change reverted. A must-not-change test passes on head and base.
 - `ci`: a named job and step.
 - `run`: a command and its output. A guard is shown failing on bad input, passing on good.
 
