@@ -69,7 +69,7 @@ Run these on the Proxmox node, as root.
    - `NOT INSTALLED - libpve-storage-perl is absent ...` if the package and the file are both missing. This node has no reason to run the patch, so the message lists the script and the hook file to remove. Exits 0.
    - `WARNING - libpve-storage-perl is <state> but ... is missing` if the package is present but the file is not. `<state>` is the dpkg state, so it reads `installed`, `half-installed`, `unpacked` and so on. Upstream may have moved the file, and replication of >128K recordsize datasets may be silently broken. Exits 1.
    - `WARNING - ... does not contain expected pattern` or `WARNING - ... has another send call without -L`: Upstream changed the send call, or added another one. The message says whether the known call was patched. Exits 1.
-   - `FAILED - ...` for anything the script refuses to act on: an unreadable file, a file that cannot be written (full or read-only disk), a broken symlink, a target that is not a regular file, or a `dpkg-query` that failed outright. A query reporting the package as absent is not a failure. The file is left untouched, except when it was written and then failed the check afterwards, where the message says to reinstall the package. Exits 1.
+   - `FAILED - ...` for anything the script refuses to act on: an unreadable file, a file that cannot be written (full or read-only disk), a broken symlink, a target that is not a regular file, or a `dpkg-query` that failed outright. A query reporting the package as absent is not a failure. The file is left untouched, except when it was written and then failed the check afterwards, where the message says to remove the hook file and then reinstall the package. Exits 1.
 
 ## Verify the hook re-applies after an update
 
@@ -121,13 +121,15 @@ Then reinstall `libpve-storage-perl` to get the current upstream `ZFSPoolPlugin.
 apt-get install --reinstall libpve-storage-perl
 ```
 
+Replication chains that were received with `-L` fail after this, because the restored file sends without it: see [Why -L matters](#why--l-matters).
+
 ## Tests
 
 ```bash
 bats pve-zfs-large-block-patch/tests/
 ```
 
-Run from the repo root. The suite drives the script through one environment override so it never touches the real file:
+Run from the repo root as a non-root user, because some tests rely on file permissions that root ignores. The suite drives the script through one environment override so it never touches the real file:
 
 | Variable | Default |
 | --- | --- |

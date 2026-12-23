@@ -156,14 +156,28 @@ load test_helper
     grep -q "^daemon.err cannot write" "$FAKE_SYSLOG"
 }
 
-@test "a patch that fails its check gives the FAILED line with the reinstall step" {
-    seed u.pm
-    mkdir "$PATCH_TMP/bin"
-    printf '#!/bin/sh\nexit 0\n' > "$PATCH_TMP/bin/sed"
-    chmod +x "$PATCH_TMP/bin/sed"
-    PATH="$PATCH_TMP/bin:$PATH" run "$SCRIPT"
+@test "a patch that leaves an unpatched call behind gives the FAILED line with the restore step" {
+    printf "my \$cmd = ['zfs', 'send', '-RpvUL'];\nmy \$cmd = ['zfs', 'send', '-RpvU'];\n" > "$FILE"
+    stub_sed -i true
+    run "$SCRIPT"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"FAILED - $FILE is not correctly patched. Run apt-get install --reinstall libpve-storage-perl to restore it, then review manually."* ]]
+    [[ "$output" == *"FAILED - $FILE is not correctly patched. To restore it, remove /etc/apt/apt.conf.d/99-pve-zfs-large-block-patch, then run apt-get install --reinstall libpve-storage-perl and review manually."* ]]
+}
+
+@test "a patch that loses the send call gives the FAILED line with the restore step" {
+    seed u.pm
+    stub_sed -i ': > "${@: -1}"'
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED - $FILE is not correctly patched. To restore it, remove /etc/apt/apt.conf.d/99-pve-zfs-large-block-patch, then run apt-get install --reinstall libpve-storage-perl and review manually."* ]]
+}
+
+@test "a failed check for other send calls is a FAILED, not an OK" {
+    seed u-patched.pm
+    stub_sed -nE 'exit 4'
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED - cannot read $FILE (sed exit 4). Check permissions and disk health."* ]]
 }
 
 @test "a target that is not a regular file is named as such" {
@@ -301,13 +315,15 @@ load test_helper
     [[ "$output" != *"NOTICE"* ]]
 }
 
-@test "-L outside the send call, or inside another flag, does not count" {
+@test "-L outside the send call, conditional, or inside another flag does not count" {
     local line
     for line in \
         "my \$cmd = ['zfs', 'send', '-Rpvw']; # TODO add '-L'" \
         "my \$cmd = ['zfs', 'send', # add '-L' here" \
         "my \$cmd = ['zfs', 'send', '-Rpvw']; push @\$log, '-L';" \
-        "my \$cmd = ['zfs', 'send', '-Rpvw']; my \$other = ['zfs', 'send', '-RpvwL'];" \
+        "my \$cmd = ['zfs', 'send', '-RpvU', (\$o ? '-L' : ())];" \
+        "my \$cmd = ['zfs', 'send', '-RpvU', \$o ? '-L' : '-v'];" \
+        "my \$cmd = ['zfs', 'send', '-RpvU', \$o ? '-v' : '-L'];" \
         "my \$cmd = ['zfs', 'send', '-Rpvw', '-oLABEL'];"; do
         printf '%s\n' "$line" > "$FILE"
         package_ships_current_file
@@ -315,6 +331,71 @@ load test_helper
         [ "$status" -eq 1 ] || { echo "status $status for: $line"; return 1; }
         [[ "$output" == *"does not contain expected pattern"* ]]
     done
+}
+
+@test "-L counts next to every zfs send flag that takes no value" {
+    local flag
+    for flag in D P R S U V b c e h n p s v w; do
+        printf "my \$cmd = ['zfs', 'send', '-%sL'];\n" "$flag" > "$FILE"
+        package_ships_current_file
+        run "$SCRIPT"
+        [ "$status" -eq 0 ] || { echo "status $status for: -${flag}L"; return 1; }
+        [[ "$output" == *"NOTICE"* ]]
+    done
+}
+
+@test "the WARNING prints the whole line when it holds a good and a bare send call" {
+    local line="my \$cmd = ['zfs', 'send', '-RpvUL']; my \$other = ['zfs', 'send', '-Rpvw'];"
+    printf '%s\n' "$line" > "$FILE"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"WARNING - $FILE has another send call without -L: $line"* ]]
+}
+
+@test "a trailing comment with -L does not make a split send call count" {
+    printf "my \$cmd = [\n    'zfs', 'send', '-RpvU',\n]; # was ['zfs', 'send', '-RpvUL']\n" > "$FILE"
+    package_ships_current_file
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"NOTICE"* ]]
+}
+
+@test "the known call in a comment is neither patched nor taken as patched" {
+    local flags
+    for flags in -RpvU -RpvUL; do
+        printf "# my \$cmd = ['zfs', 'send', '%s'];\nmy \$cmd = [\n    'zfs', 'send', '-RpvU',\n];\n" "$flags" > "$FILE"
+        cp "$FILE" "$PATCH_TMP/before"
+        run "$SCRIPT"
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"does not contain expected pattern"* ]]
+        diff "$PATCH_TMP/before" "$FILE"
+    done
+}
+
+@test "the old call commented out above a shipped -L still gives NOTICE" {
+    printf "# my \$cmd = ['zfs', 'send', '-RpvU'];\n" > "$FILE"
+    cat "$FIXTURES/u-patched.pm" >> "$FILE"
+    package_ships_current_file
+    cp "$FILE" "$PATCH_TMP/before"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"NOTICE"* ]]
+    diff "$PATCH_TMP/before" "$FILE"
+}
+
+@test "a bare send call in a trailing comment gives no WARNING" {
+    printf "my \$cmd = ['zfs', 'send', '-RpvUL']; # was ['zfs', 'send', '-RpvU']\n" > "$FILE"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK - patch already present"* ]]
+}
+
+@test "patching leaves comments alone" {
+    local old="my \$cmd = ['zfs', 'send', '-RpvU'];"
+    printf '# %s\n    %s # was %s\n' "$old" "$old" "$old" > "$FILE"
+    run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ "$(cat "$FILE")" = "$(printf '# %s\n    %s # was %s' "$old" "${old/RpvU/RpvUL}" "$old")" ]
 }
 
 @test "a second send call with -L only in a trailing comment is a WARNING" {

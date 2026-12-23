@@ -23,9 +23,10 @@ HOOK_FILE="/etc/apt/apt.conf.d/99-pve-zfs-large-block-patch"
 PKG="libpve-storage-perl"
 SELF="$0"
 # Reinstalling with the hook still in place would patch the file again.
-UNDO="To undo, remove $HOOK_FILE, then run apt-get install --reinstall $PKG."
-# Only the zfs send flags that take no value, so -oLABEL does not count as -L.
-LARGE_BLOCK_SEND="\['zfs', 'send'[^]#]*('-[DLPRUVbcehnpsvw]*L[DLPRUVbcehnpsvw]*'|'--large-block')"
+UNDO="remove $HOOK_FILE, then run apt-get install --reinstall $PKG"
+# A send call whose arguments are plain strings up to its -L, so a conditional
+# -L does not count. The letters are the zfs send flags that take no value.
+LARGE_BLOCK_SEND="\['zfs', 'send'(, '[^']*')*, '(-[DLPRSUVbcehnpsvw]*L[DLPRSUVbcehnpsvw]*|--large-block)'[],]"
 
 if [ -t 2 ]; then
     RED=$'\e[31m'; GREEN=$'\e[32m'; YELLOW=$'\e[33m'; BOLD=$'\e[1m'; RESET=$'\e[0m'
@@ -62,17 +63,17 @@ require() {
     done
 }
 
-# grep exits 2 on a read error, 1 on no match.
-has_pattern() {
-    local rc
-    grep -F -- "$1" "$FILE" >/dev/null; rc=$?
-    [ "$rc" -le 1 ] && return "$rc"
-    fail "cannot read $FILE (grep exit $rc). Check permissions and disk health."
+# Sets code to the file without comments, and bare_sends to the lines of it that
+# hold a send call without -L.
+read_file() {
+    {
+        code=$(sed -E 's/(^|[[:space:]])#.*//' "$FILE") &&
+        bare_sends=$(printf '%s\n' "$code" |
+                     sed -nE "h; s/$LARGE_BLOCK_SEND//g; /\['zfs', 'send'/{g;p}")
+    } || fail "cannot read $FILE (sed exit $?). Check permissions and disk health."
 }
 
-has_large_block_send() {
-    grep -Ev '^[[:space:]]*#' "$FILE" | grep -E -- "$LARGE_BLOCK_SEND" >/dev/null
-}
+has_pattern() { [[ $code == *"$1"* ]]; }
 
 # True only when the file is byte-for-byte the copy the package shipped.
 # A missing or unreadable md5sums list counts as "cannot tell", not as a match.
@@ -85,22 +86,16 @@ is_package_copy() {
     [ "${got%% *}" = "$want" ]
 }
 
-# Strips the calls that have the flag, then prints the first line with a call left.
-first_send_without_large_block() {
-    sed -nE "/^[[:space:]]*#/d; h; s/$LARGE_BLOCK_SEND//g; /\['zfs', 'send'/{g;p;q}" "$FILE"
-}
-
 # Upstream may add a second send call next to the one this script knows.
 warn_if_other_send_lacks_large_block() {
-    local bare
-    bare=$(first_send_without_large_block)
+    local bare="${bare_sends%%$'\n'*}"
     [ -z "$bare" ] && return 0
     warn "$FILE has another send call without -L: ${bare#"${bare%%[![:space:]]*}"}" \
          "$1" \
          "Replication for >128K recordsize datasets may be broken."
 }
 
-require grep sed awk md5sum dpkg-query dpkg
+require sed awk md5sum dpkg-query dpkg
 
 pkg_state=""
 pkg_ver=""
@@ -150,17 +145,16 @@ fi
 
 # libpve-storage-perl 9.1.3 added -U (--no-preserve-encryption) to the send flags.
 if dpkg --compare-versions "$pkg_ver" ge "9.1.3"; then
-    ORIGINAL_PATTERN="my \$cmd = ['zfs', 'send', '-RpvU']"
-    TARGET_PATTERN="my \$cmd = ['zfs', 'send', '-RpvUL']"
-    SED_EXPR="s/my \$cmd = \['zfs', 'send', '-RpvU'\]/my \$cmd = ['zfs', 'send', '-RpvUL']/g"
+    FLAGS="-RpvU"
 else
-    ORIGINAL_PATTERN="my \$cmd = ['zfs', 'send', '-Rpv']"
-    TARGET_PATTERN="my \$cmd = ['zfs', 'send', '-RpvL']"
-    SED_EXPR="s/my \$cmd = \['zfs', 'send', '-Rpv'\]/my \$cmd = ['zfs', 'send', '-RpvL']/g"
+    FLAGS="-Rpv"
 fi
+ORIGINAL_PATTERN="my \$cmd = ['zfs', 'send', '$FLAGS']"
+TARGET_PATTERN="my \$cmd = ['zfs', 'send', '${FLAGS}L']"
 
+read_file
 if ! has_pattern "$ORIGINAL_PATTERN"; then
-    if has_large_block_send && [ -z "$(first_send_without_large_block)" ] && is_package_copy; then
+    if [[ $code =~ $LARGE_BLOCK_SEND ]] && [ -z "$bare_sends" ] && is_package_copy; then
         notice "Proxmox now sends -L in the replication send call, so this patch changed nothing. Check that replication keeps large blocks, then open an issue at https://github.com/jaredglaser/homelab-scripts/issues so the script can be updated or retired."
     fi
     if has_pattern "$TARGET_PATTERN"; then
@@ -176,15 +170,17 @@ if ! has_pattern "$ORIGINAL_PATTERN"; then
 fi
 
 # Apply the patch. sed -i replaces the path it is given. --follow-symlinks
-# resolves the symlink first.
-if ! sed -i --follow-symlinks "$SED_EXPR" "$FILE"; then
+# resolves the symlink first. [^#]* keeps it out of comments.
+if ! sed -i --follow-symlinks \
+     ":a; s/^\([^#]*my [$]cmd = \['zfs', 'send', '$FLAGS\)'\]/\1L']/; ta" "$FILE"; then
     fail "cannot write $FILE, so nothing was changed. Check that the disk is not full or read-only, then run this script again."
 fi
+read_file
 if has_pattern "$ORIGINAL_PATTERN" || ! has_pattern "$TARGET_PATTERN"; then
-    fail "$FILE is not correctly patched. Run apt-get install --reinstall $PKG to restore it, then review manually."
+    fail "$FILE is not correctly patched. To restore it, $UNDO and review manually."
 fi
 
-warn_if_other_send_lacks_large_block "The known send call was patched to add -L. $UNDO"
+warn_if_other_send_lacks_large_block "The known send call was patched to add -L. To undo, $UNDO."
 
-echo "${prefix} ${YELLOW}APPLIED${RESET} - patched $FILE to add -L flag. $UNDO" >&2
+echo "${prefix} ${YELLOW}APPLIED${RESET} - patched $FILE to add -L flag. To undo, $UNDO." >&2
 exit 0
