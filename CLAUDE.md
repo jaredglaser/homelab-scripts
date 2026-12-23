@@ -2,9 +2,9 @@
 
 ## Project Overview
 
-A collection of bash scripts for monitoring and automating tasks in a homelab environment. Each script lives in its own subdirectory with its own config, README, and supporting files.
+A collection of bash scripts for monitoring and automating tasks in a homelab environment. Each script lives in its own subdirectory with its own README, supporting files, and a config if it needs one.
 
-**System assumptions**: KDE desktop. Scripts that launch a terminal emulator default to `konsole`. The configured subnet is a private /16.
+**System assumptions**: KDE desktop.
 
 ## Structure Convention
 
@@ -12,21 +12,20 @@ Each script lives in its own subdirectory:
 
 ```
 <script-name>/
-  <script-name>       # main executable
-  config.example      # committed template (actual config is gitignored)
+  <script-name>[.sh]  # main executable
+  config.example      # if it needs a config: committed template (actual config is gitignored)
   *.conf              # any supporting config files
   *.sh                # helper scripts
 ```
 
 ## Critical Rules
 
-1. **Never commit machine-specific or sensitive files**: Anything with IPs, credentials, local paths, or runtime-generated state belongs in `.gitignore`. The committed version is always a `.example` template. When adding a new script, identify its equivalents upfront and gitignore them before the first commit.
-2. **File creation**: Prefer editing existing files over creating new ones.
-3. **Scope discipline**: When asked to plan, research, or review, produce only that deliverable. Do not start executing unless explicitly asked.
-4. **Commit scope**: Only commit files relevant to the current task.
-5. **Verify before claiming fixed**: Run the relevant script path (or at minimum `bash -n`) before reporting a fix as done. Don't claim success without evidence.
-6. **No claudisms in written output**: Applies to code, comments, commit messages, and docs. Banned: em dashes, en dashes, `--` as a dash substitute, vocabulary tells ("leverage", "utilize", "delve", "robust", "comprehensive", "meticulous", "facilitate", "it's worth noting"), performative qualifiers ("carefully", "thoroughly"), boilerplate sign-offs. Use plain alternatives.
-7. **Document automation in rollback steps**: When a script re-applies state via apt/dpkg hooks, cron, systemd timers, or file watchers, its README's recovery/rollback section must include the step to disable that automation. Otherwise restoring from a backup gets undone on the next trigger.
+1. **Never commit machine-specific or sensitive files**: Anything with IPs, credentials, local paths, or runtime-generated state belongs in `.gitignore`. The committed version is always a `.example` template. When adding a new script, identify its equivalents upfront and gitignore them before the first commit. Committed files also carry no trace of the authoring machine: proxy handling, sandbox paths, rate-limit fallbacks, "as in a cloud session".
+2. **Scope discipline**: When asked to plan, research, or review, produce only that deliverable. Do not start executing unless explicitly asked.
+3. **Commit scope**: Only commit files relevant to the current task.
+4. **Verify before claiming fixed**: Run the relevant script path before reporting a fix as done. Don't claim success without evidence. A substitute is not verification: when the real package, distro or host cannot be reached, name the blocked host and stop.
+5. **No claudisms in written output**: Applies to code, comments, commit messages, and docs. Banned: em dashes, en dashes, `--` as a dash substitute, vocabulary tells ("leverage", "utilize", "delve", "robust", "comprehensive", "meticulous", "facilitate", "it's worth noting"), performative qualifiers ("carefully", "thoroughly"), boilerplate sign-offs. Use plain alternatives.
+6. **Document automation in rollback steps**: When a script re-applies state via apt/dpkg hooks, cron, systemd timers, or file watchers, its README's recovery/rollback section must include the step to disable that automation. Otherwise restoring from a backup gets undone on the next trigger.
 
 ## Comments
 
@@ -70,3 +69,15 @@ Two scripts have bats-core suites, both run from the repo root:
 - `bats pve-zfs-large-block-patch/tests/` points the script at a temp directory through its `PVE_ZFS_PATCH_*_OVERRIDE` variables and stubs `dpkg-query` and `logger` on PATH. The script falls back to the real `/usr/share/perl5` path when those variables are empty, so `setup()` confirms `mktemp -d` worked before exporting them.
 
 Before adding tests to other scripts, consider blast radius: scripts that could cause real damage (data loss, network changes, service disruption) are higher priority than easily-recovered ones.
+
+A test fails when the line it covers is removed, and does not stub the tool it claims to exercise.
+
+A session orchestrating this repo with homelab-manager's `orchestrate` skill uses these proof types and commands, not that skill's.
+
+- `bats`: a named test via `bats --tap`. A skip is not a pass. The test fails with the change reverted. A must-not-change test passes on head and base.
+- `ci`: a named job and step.
+- `run`: a command and its output. A guard is shown failing on bad input, passing on good.
+
+A run that stubs `ssh`, `nmap` or `dpkg-query` is a `bats` result, never presented as the real thing.
+
+Run the pve bats suite as an unprivileged user: `setpriv --reuid 65534 --regid 65534 --clear-groups bats pve-zfs-large-block-patch/tests/`. Root ignores file modes. The clone must be readable, and `TMPDIR` writable, by uid 65534.
