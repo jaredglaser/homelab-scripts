@@ -10,7 +10,24 @@ LOCK_FILE="$STATE_DIR/hosts.lock"
 
 # For every ssh that runs with nobody watching: a host that asks for a password fails instead of hanging.
 SSH_BATCH=(ssh -n -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5
-           -o StrictHostKeyChecking=accept-new -o LogLevel=ERROR)
+           -o ControlPath=none -o RemoteCommand=none -o LogLevel=ERROR)
+
+# for_any_shell <script> [argument]: the command that runs a sh script on a
+# host. The host's login shell reads it first, and fish and tcsh do not take
+# the quotes and line breaks of a script, so those travel encoded.
+for_any_shell() {
+    printf "exec sh -c 's=\$(echo \"\$1\" | base64 -d) || exit 42; shift; eval \"\$s\"' sshl %s '%s'" \
+        "$(base64 -w 0 <<< "$1")" "${2:-}"
+}
+
+# network_failure <ssh's messages>: whether they show that no login was refused,
+# because nothing got as far as one.
+network_failure() {
+    [[ ! "$1" =~ [Dd]enied|[Aa]uthentication|'verification failed' ]] || return
+    [[ "$1" =~ (^|$'\n')ssh:\ |'connect failed:'|'Connection timed out' ]] && return
+    # From behind a jump host, "UNKNOWN port", this can be the jump host's refusal.
+    [[ "$1" == *kex_exchange* && "$1" != *'UNKNOWN port'* ]]
+}
 
 die() {
     echo "$1" >&2

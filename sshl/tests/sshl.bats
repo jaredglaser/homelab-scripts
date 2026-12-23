@@ -130,6 +130,27 @@ P
     files | cmp - "$T/before"
 }
 
+@test "a pane that gets several hangups still ends its updates check (AC23)" {
+    # The login works, and the check hangs on the host.
+    stub ssh 'case "$*" in
+        *BatchMode*) echo $$ >> "$T/check.pid" ;;
+        *) kill -USR1 "$(grep -oP "kill -USR1 \K[0-9]+" <<< "$*")" ;;
+    esac
+    exec sleep 30'
+    for i in {1..8}; do
+        "$SRC/sshl-pane.sh" shell 192.0.2.1 </dev/null >/dev/null 2>&1 &
+        pane=$!
+        for _ in {1..500}; do (( $(wc -l < <(cat "$T/check.pid" 2>/dev/null)) < i )) || break; sleep 0.01; done
+        for _ in {1..5}; do kill -HUP "$pane" 2>/dev/null || break; done
+        wait "$pane" || true
+    done
+    [[ "$(wc -l < "$T/check.pid")" == 8 ]]
+    # One that has ended but still waits to be collected, state Z, is gone too.
+    left() { ps -o stat= -p "$(paste -sd, "$T/check.pid")" | grep -q '^[^Z]'; }
+    for _ in {1..20}; do left || break; sleep 0.05; done
+    refute left
+}
+
 @test "sshl --rebuild is gone (AC25, w32)" {
     run "$SRC/sshl" --rebuild
     [[ "$status" -ne 0 && "$output" == 'Unknown argument: --rebuild. sshl takes none. See sshl --help.' ]]
@@ -236,3 +257,21 @@ on_terminal() { run timeout 5 script -qec "'$SRC/$1' ${*:2}" /dev/null </dev/nul
         python3 -c 'import tab_order; tab_order.save(["192.0.2.4", "192.0.2.1", "192.0.2.3"])'
     [[ "$(cut -f2 "$CACHE" | tr '\n' ' ')" == 'four two one three ' ]]
 }
+@test "the updates count is the number of packages that apt lists" {
+    # The host's side runs here, with an apt of its own.
+    stub ssh 'exec sh -c "${!#}"'
+    stub id 'echo 0'
+    stub apt-get ':'
+    stub apt 'printf "Listing...\nhtop/stable 3.2 amd64 [upgradable from: 3.1]\ntmux/stable 3.3 amd64 [upgradable from: 3.2]\n"'
+    stub kitten ':'
+    "$SRC/sshl-updates.sh" root@192.0.2.1 web
+    grep -q '^update' "$T/apt-get.log"
+    grep -q 'web · 2 updates$' "$T/kitten.log"
+}
+
+@test "a refused login of the updates check is not repeated that day (AC8)" {
+    "$SRC/sshl-updates.sh" root@192.0.2.1 web
+    "$SRC/sshl-updates.sh" root@192.0.2.1 web
+    [[ "$(wc -l < "$T/ssh.log")" == 1 && ! -e "$T/kitten.log" ]]
+}
+

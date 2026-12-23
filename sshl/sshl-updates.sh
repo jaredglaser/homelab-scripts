@@ -32,6 +32,10 @@ elif command -v dnf; then n=$(dnf -q check-update | awk "NF && !/^(Last|Loaded|O
 fi >/dev/null 2>&1
 echo "SSHL_UPDATES=${n:-?}"'
 
-count="$("${SSH_BATCH[@]}" "$1" "exec sh -c '$remote'" 2>/dev/null | sed -n 's/^SSHL_UPDATES=\([0-9]*\).*/\1/p')" || exit
-echo "$count" > "$file"
+# A failure counts as the attempt of the day, so that a refused login is not repeated.
+if ! out="$("${SSH_BATCH[@]}" "$1" "$(for_any_shell "$remote")" 2>/dev/null)"; then
+    touch "$file"
+    exit
+fi
+sed -n 's/^SSHL_UPDATES=\([0-9]*\).*/\1/p' <<< "$out" > "$file"
 show "$@"
