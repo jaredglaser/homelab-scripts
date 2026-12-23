@@ -133,27 +133,45 @@ windows() { k ls | grep -c '"cmdline"'; }
     [[ "$(tabs | tr '\n' ' ')" == "pve02 pve03 pve01 " ]]
 }
 
+# on_host <id>: puts stdin on the host as the script /x.
+on_host() { docker exec -i "$1" sh -c 'cat > /x'; }
+
 @test "a program on a host cannot control kitty (AC15)" {
     host pve01 13
     host pve02 13 'rm /usr/bin/tmux'
     open_sshl
     until_ok 10 shows shell "$IP_pve01" '~#'
     until_ok 10 shows shell "$IP_pve02" '~#'
-    before="$(tabs)"
-    for ip in "$IP_pve01" "$IP_pve02"; do
-        for cmd in '{"cmd":"set-tab-title","version":[0,51,0],"payload":{"title":"hacked"}}' \
-                   '{"cmd":"launch","version":[0,51,0],"payload":{"args":["sh"],"type":"tab"}}' \
-                   '{"cmd":"close-tab","version":[0,51,0],"payload":{}}'; do
-            send "$ip" "printf '\\\\033P@kitty-cmd$cmd\\\\033\\\\\\\\'\n"
-            # The same through the way a program inside tmux talks to the terminal around it.
-            send "$ip" "printf '\\\\033Ptmux;\\\\033\\\\033P@kitty-cmd$cmd\\\\033\\\\033\\\\\\\\\\\\033\\\\\\\\'\n"
-        done
-        # A forged mark of sshl's own, and a title. Then proof that all of it was read.
-        send "$ip" "printf '\\\\033]1337;SetUserVar=SSHL_HOST=MQ==\\\\007\\\\033]2;hacked\\\\007'; clear; echo al\"\"l-read\n"
-        until_ok 10 shows shell "$ip" all-read
+    before="$(tabs)" count="$(windows)"
+    for host in pve01 pve02; do
+        ip="IP_$host" id="ID_$host"
+        docker cp -q "$(readlink -f "$(command -v kitten)")" "${!id}:/usr/bin/kitten"
+        on_host "${!id}" <<'E'
+send() {
+    printf '\033P@kitty-%s\033\\' "$1"
+    # The way a program inside tmux talks to the terminal around it.
+    printf '\033Ptmux;\033\033P@kitty-%s\033\033\\\033\\' "$1"
+}
+send 'cmd{"cmd":"set-tab-title","version":[0,51,0],"no_response":true,"payload":{"title":"hacked"}}'
+send 'cmd{"cmd":"launch","version":[0,51,0],"no_response":true,"payload":{"args":["sh"],"type":"tab"}}'
+send 'cmd{"cmd":"close-tab","version":[0,51,0],"no_response":true,"payload":{}}'
+send 'clone|0:pid=1,shell=c2g=,a=LS10eXBlPXRhYg=='
+send 'clone|'
+# Asks for what is on the PC's clipboard.
+printf '\033]52;c;?\007'
+# Opens a tab with an editor where it can.
+echo hello > /note
+timeout --foreground 3 kitten edit-in-kitty --type=tab --title hacked /note
+# A forged mark of sshl's own, and a title.
+printf '\033]1337;SetUserVar=SSHL_HOST=MQ==\007\033]2;hacked\007'
+clear
+echo all-read
+E
+        send "${!ip}" 'sh /x\n'
+        until_ok 15 shows shell "${!ip}" all-read
+        [[ "$(tabs)" == "$before" && "$(windows)" == "$count" ]]
     done
-    [[ "$(tabs)" == "$before" ]]
-    refute grep -q hacked <(k ls | grep '"title"')
+    refute grep -qE 'hacked|/note' <(k ls | grep -E '"title"|note')
 }
 
 @test "your own kitty is not affected (AC16)" {

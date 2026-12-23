@@ -253,8 +253,12 @@ on_terminal() { run timeout 5 script -qec "'$SRC/$1' ${*:2}" /dev/null </dev/nul
 
 @test "moved tabs change places, and hosts without a tab keep theirs (AC13)" {
     printf '192.0.2.1\tone\n192.0.2.2\ttwo\n192.0.2.3\tthree\n192.0.2.4\tfour\n' > "$CACHE"
-    SSHL_CACHE="$CACHE" SSHL_LOCK="$T/lock" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$SRC/kitty" \
-        python3 -c 'import tab_order; tab_order.save(["192.0.2.4", "192.0.2.1", "192.0.2.3"])'
+    save_order() {
+        SSHL_CACHE="$CACHE" SSHL_LOCK="$T/lock" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$T/py:$SRC/kitty" python3 -c "$1"
+    }
+    mkdir -p "$T/py/kitty"
+    echo 'class Window: pass' > "$T/py/kitty/window.py"
+    save_order 'import watcher; watcher.save(["192.0.2.4", "192.0.2.1", "192.0.2.3"])'
     [[ "$(cut -f2 "$CACHE" | tr '\n' ' ')" == 'four two one three ' ]]
 }
 @test "the updates count is the number of packages that apt lists" {
