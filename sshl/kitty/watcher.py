@@ -4,6 +4,7 @@ import fcntl
 import os
 import sys
 
+from kitty.fast_data_types import add_timer
 from kitty.window import Window
 
 saved = None
@@ -28,6 +29,8 @@ def on_tab_bar_dirty(boss, window, data):
         try:
             save(order)
             saved = order
+        except BlockingIOError:
+            add_timer(lambda _: on_tab_bar_dirty(boss, window, data), 0.5, False)
         except OSError as e:
             print('sshl: could not save the tab order:', e, file=sys.stderr)
 
@@ -35,8 +38,7 @@ def on_tab_bar_dirty(boss, window, data):
 def save(order):
     cache = os.environ['SSHL_CACHE']
     with open(os.environ['SSHL_LOCK'], 'w') as lock:
-        # kitty stands still while this runs, so no waiting for the lock. The
-        # order is saved with the next change to the tab bar instead.
+        # kitty stands still while this runs, so it tries again later instead of waiting.
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         with open(cache) as f:
             old = f.read().splitlines()

@@ -159,10 +159,11 @@ M
     # Its terminal and its process group are its own, as in kitty.
     timeout 4 script -qec "'$SRC/sshl-pane.sh' shell 192.0.2.1" /dev/null </dev/null >"$T/out" 3>&- &
     until grep -q . "$T/ssh.log" 2>/dev/null; do sleep 0.02; done
-    pkill -USR2 -o -f "^bash $SRC/sshl-pane.sh shell"
+    pane="$(grep -oP 'USR1 \K[0-9]+' "$T/ssh.log")"
+    kill -USR2 "$pane"
     for _ in {1..60}; do ! grep -q 'Press Enter to try again' "$T/out" || break; sleep 0.05; done
     [[ "$(wc -l < "$T/ssh.log")" == 2 ]] || { cat "$T/ssh.log"; false; }
-    pkill -o -f "^bash $SRC/sshl-pane.sh shell"
+    kill "$pane"
 }
 
 @test "a tab dragged while the list was open keeps its new place, and an added host stays (AC13)" {
@@ -453,6 +454,7 @@ on_terminal() { run timeout 5 script -qec "'$SRC/$1' ${*:2}" /dev/null </dev/nul
     }
     mkdir -p "$T/py/kitty"
     echo 'class Window: pass' > "$T/py/kitty/window.py"
+    echo 'add_timer = None' > "$T/py/kitty/fast_data_types.py"
     save_order 'import watcher; watcher.save(["192.0.2.4", "192.0.2.1", "192.0.2.3"])'
     [[ "$(cut -f2 "$CACHE" | tr '\n' ' ')" == 'four two one three ' ]]
 }

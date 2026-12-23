@@ -119,16 +119,29 @@ windows() { k ls | grep -c '"cmdline"'; }
     [[ "$(cached)" == "$IP_pve02 $IP_pve03 " && -z "$(ignored)" ]]
 }
 
-@test "a dragged tab keeps its place after a crash (AC13)" {
-    host pve01 13
-    host pve02 13
-    host pve03 13
-    open_sshl
-    for ip in "$IP_pve01" "$IP_pve02" "$IP_pve03"; do until_ok 10 shows shell "$ip" '~#'; done
+# Drags the tab of pve01 behind pve03. On a busy machine kitty can still be
+# starting the drag when the button is let go, so it may take another one.
+move_pve01() {
+    local before
+    before="$(tabs_line)" before="${before%%pve01*}"
+    [[ "$(tabs_line)" == "pve02 pve03 pve01" ]] && return
     # Each tab is ten cells wide.
-    move() { drag 5 0 27 0; until_ok 2 is "$IP_pve02 $IP_pve03 $IP_pve01 " cached; }
-    # On a busy machine kitty can still be starting the drag when the button is let go.
-    until_ok 20 move
+    drag $(( $(wc -w <<< "$before") * 10 + 5 )) 0 27 0
+    until_ok 2 is 'pve02 pve03 pve01' tabs_line
+}
+
+@test "a dragged tab keeps its place after a crash (AC13)" {
+    for name in pve01 pve02 pve03; do host "$name" 13; done
+    open_sshl
+    for ip in "$IP_pve01" "$IP_pve02" "$IP_pve03"; do until_ok 30 eval '[[ "$(title "$ip")" == *updates ]]'; done
+    # A scan that is saving its hosts holds this lock. Nothing changes in the window after the drag.
+    exec 6>"$T/state/sshl/hosts.lock"
+    flock 6
+    until_ok 20 move_pve01
+    sleep 1
+    is "$IP_pve01 $IP_pve02 $IP_pve03 " cached
+    exec 6>&-
+    until_ok 5 is "$IP_pve02 $IP_pve03 $IP_pve01 " cached
     pkill -KILL -f -- "--listen-on unix:$T/state"
     open_sshl
     [[ "$(tabs | tr '\n' ' ')" == "pve02 pve03 pve01 " ]]
