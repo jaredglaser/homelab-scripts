@@ -3,7 +3,7 @@
 
 load helper
 setup() { start_desktop; }
-teardown() { stop_desktop; }
+teardown() { [[ -z "${proxy:-}" ]] || kill "$proxy"; stop_desktop; }
 
 ask_to_close() {
     k action close_os_window
@@ -325,7 +325,6 @@ logins() { docker logs "$1" 2>&1 | grep -c '^Accepted'; }
     until_ok 10 shows shell "$IP_pve01" 'Trying again in 10 seconds.'
     rm "$T/cut"
     until_ok 30 is pve01 tab_title "$IP_pve01"
-    kill "$proxy"
 }
 
 @test "Ctrl+C, quick reconnects and typing do not end or reach a shell that is only out of reach (AC7, w10)" {
