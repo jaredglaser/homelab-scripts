@@ -10,6 +10,8 @@ start_desktop() {
     export HOME="$T/home" XDG_STATE_HOME="$T/state" SSHL_DIR_OVERRIDE="$T/data" E2E_DIR="$T"
     export XDG_CONFIG_HOME="$T/home/.config" XDG_CACHE_HOME="$T/home/.cache" XDG_RUNTIME_DIR="$T/run"
     export LIBGL_ALWAYS_SOFTWARE=1 TERM=xterm-256color
+    # Otherwise kitty starts a dbus-daemon that outlives the test.
+    export DBUS_SESSION_BUS_ADDRESS=disabled:
     unset KITTY_LISTEN_ON KITTY_WINDOW_ID TMUX WAYLAND_DISPLAY
     export PATH="$E2E/bin:$PATH"
     mkdir "$HOME" "$XDG_STATE_HOME" "$SSHL_DIR_OVERRIDE"

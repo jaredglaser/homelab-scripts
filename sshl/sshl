@@ -16,6 +16,9 @@ esac
 
 source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/sshl-lib.sh"
 
+# From inside another kitty these would point kitten at a window of that one.
+unset KITTY_WINDOW_ID KITTY_LISTEN_ON
+
 # Where kitty's own installer puts it, which is not on every PATH.
 [[ ! -d "$HOME/.local/kitty.app/bin" ]] || PATH="$HOME/.local/kitty.app/bin:$PATH"
 
@@ -66,11 +69,17 @@ KITTY_CONFIG_DIRECTORY="$SSHL_DIR/kitty" KITTY_CACHE_DIRECTORY="$STATE_DIR/kitty
     -o "exe_search_path=$SSHL_DIR" -o "enabled_layouts=$layout,stack" </dev/null >"$log" 2>&1 9>&- &
 pid=$!
 until kitten @ --to "unix:$socket" ls >/dev/null 2>&1; do
-    if ! kill -0 "$pid" 2>/dev/null; then
-        status=0
+    status=0
+    if grep -q 'Invalid listen_on' "$log"; then
+        # The path is too long for a socket, and kitty would run on without one.
+        kill "$pid"
+        status=1
+    elif kill -0 "$pid" 2>/dev/null; then
+        sleep 0.1
+        continue
+    else
         wait "$pid" || status=$?
-        (( status == 0 )) || die "Error: kitty stopped with status $status. Its output is in $log."
-        break
     fi
-    sleep 0.1
+    (( status == 0 )) || die "Error: kitty stopped with status $status. Its output is in $log."
+    break
 done

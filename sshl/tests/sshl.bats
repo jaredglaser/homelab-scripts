@@ -173,6 +173,9 @@ Note: line 3 of $CONFIG: 'terminal' is no longer used. You can delete the line."
     [[ "$(grep '^new_tab' "$T/state/sshl/hosts.kitty-session" | tr '\n' ' ')" == 'new_tab nas new_tab web new_tab 10.1.0.7 ' ]]
     grep -q 'enabled_layouts=vertical,stack' "$T/kitty.log"
 
+    # Left out of the example, because the old version does not know these words for it.
+    refute grep -q '^layout' "$SRC/config.example"
+
     # Still the default shell, in tmux, and ssh reads your own ~/.ssh/config.
     run "$SRC/sshl-pane.sh" shell 10.1.0.5 </dev/null
     grep -q -- '-t bob@10.1.0.5 exec sh -c' "$T/ssh.log"

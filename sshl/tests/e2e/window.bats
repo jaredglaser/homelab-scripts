@@ -255,3 +255,61 @@ E
     [[ "$(tabs)" == pve02 ]]
     [[ "$(cached)" == "$IP_pve02 " && "$(ignored)" == "$IP_pve01 " ]]
 }
+
+@test "a host list that cannot be saved does not hold up kitty (AC13, w18)" {
+    host pve01 13
+    host pve02 13
+    host pve03 13
+    open_sshl
+    for ip in "$IP_pve01" "$IP_pve02" "$IP_pve03"; do until_ok 10 shows shell "$ip" '~#'; done
+    mkdir "$SSHL_DIR_OVERRIDE/ignored.cache.tmp"
+    printf '%s\n' "$IP_pve01" "$IP_pve02" "$IP_pve03" > "$T/found"
+    key ctrl+shift+s
+    until_ok 10 list_shows '(3)'
+    key Tab
+    until_ok 5 list_shows '(2)'
+    key Return
+    until_ok 5 list_shows 'so nothing was changed.'
+    # The message is still open. kitty saves a moved tab and goes on.
+    k focus-tab --match title:pve01
+    k action move_tab_forward
+    until_ok 5 is "$IP_pve02 $IP_pve01 $IP_pve03 " cached
+}
+
+@test "a second sshl from inside another kitty leaves the tab as it is (w20)" {
+    host pve01 13
+    host pve02 13
+    open_sshl
+    k focus-tab --match title:pve02
+    first="$(k ls --match "$(pane shell "$IP_pve01")" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["tabs"][0]["windows"][0]["id"])')"
+    KITTY_WINDOW_ID="$first" "$SSHL/sshl"
+    k ls --match state:focused | grep -q "SSHL_HOST\": \"$IP_pve02"
+}
+
+@test "the old version runs with a config and hosts of this one (AC19, AC26)" {
+    host pve01 13
+    host pve02 13
+    rm "$SSHL_DIR_OVERRIDE/config"
+    run "$SSHL/sshl"
+    [[ "$output" == 'Created config from config.example.'* ]]
+
+    mkdir "$T/old"
+    git -C "$E2E/../../.." archive --format=tar 43685d8:sshl | tar -xf - -C "$T/old"
+    cp "$SSHL_DIR_OVERRIDE"/{config,ips.cache} "$T/old/"
+    printf '#!/bin/sh\nexit 0\n' > "$T/konsole"
+    chmod +x "$T/konsole"
+    old() { TMUX_TMPDIR="$T" tmux -L homelab "$@"; }
+    run env -u SSHL_DIR_OVERRIDE TMUX_TMPDIR="$T" PATH="$T:$PATH" "$T/old/sshl"
+    [[ "$status" -eq 0 && "$output" != *Warning* ]] || { echo "$output"; false; }
+    [[ "$(old list-windows -t homelab -F '#{window_name} #{window_panes}' | tr '\n' ' ')" == 'pve01 2 pve02 2 ' ]]
+    until_ok 10 eval 'old capture-pane -p -t homelab:pve01.0 | grep -q "root@pve01"'
+}
+
+@test "a folder whose path is too long for kitty's socket is an error, not a wait (w21)" {
+    host pve01 13
+    XDG_STATE_HOME="$T/state/$(printf 'x%.0s' {1..100})"
+    mkdir -p "$XDG_STATE_HOME"
+    run timeout 20 "$SSHL/sshl"
+    [[ "$status" -eq 1 && "$output" == "Error: kitty stopped with status 1. Its output is in $XDG_STATE_HOME/sshl/kitty.log." ]] || { echo "$output"; false; }
+    grep -q 'Invalid listen_on' "$XDG_STATE_HOME/sshl/kitty.log"
+}

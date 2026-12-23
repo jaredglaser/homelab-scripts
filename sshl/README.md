@@ -6,7 +6,7 @@ Runs on your workstation, not on the hosts.
 
 ## Install
 
-On your PC: `ssh`, `nmap`, `fzf` and [kitty](https://sw.kovidgoyal.net/kitty/binary/) 0.51 or newer. On the hosts: `tmux`, and `htop` for the right pane. Set up SSH keys first (`ssh-copy-id user@host`), or you type a password in every pane.
+On your PC: `ssh`, `nmap`, `fzf` 0.40 or newer, and [kitty](https://sw.kovidgoyal.net/kitty/binary/) 0.51 or newer. On the hosts: `tmux`, and `htop` for the right pane. Set up SSH keys first (`ssh-copy-id user@host`), or you type a password in every pane.
 
 ## First run
 
@@ -32,7 +32,7 @@ Press them, or click them at the bottom of the window.
 
 Drag a tab to move it. The mouse wheel scrolls, and the first key you press after that only returns to the prompt. Dragging over text copies it.
 
-The line above a shell shows how many package updates the host has waiting, counted once a day.
+The line above a shell shows how many package updates the host has waiting. They are counted when the shell connects, once a day at most.
 
 Closing the window or unticking a host ends nothing on the host. Type `exit` to end a shell.
 

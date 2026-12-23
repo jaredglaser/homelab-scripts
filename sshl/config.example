@@ -15,8 +15,8 @@ right_cmd=ssh -t {user}@{ip} htop
 # runs exactly as written, without tmux:
 # left_cmd=mosh {user}@{ip}
 
-# side-by-side or stacked
-layout=side-by-side
+# side-by-side, the default, or stacked
+# layout=stacked
 
 # Per host (optional):
 #   host.<ip>.user       SSH user
