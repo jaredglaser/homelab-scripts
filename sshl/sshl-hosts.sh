@@ -59,13 +59,13 @@ scan() {
     done; wait)
 }
 
-# The marker keeps a login banner from being read as the name.
+# The marks keep a login banner, and a name of several lines, from being read as the name.
 remote_name() {
     local name target="${host_user[$1]:-$default_user}@$1" batch=("${SSH_BATCH[@]}")
     # A new host's key is accepted, unless your ssh config has a rule of its own.
     ! ssh -G "$target" | grep -qx 'stricthostkeychecking ask' || batch+=(-o StrictHostKeyChecking=accept-new)
     # One line at most, because every line that comes out of here names a host.
-    name="$("${batch[@]}" "$target" "$(for_any_shell 'echo "SSHL_NAME=$(hostname -s)"')" 2>/dev/null | sed -n 's/^SSHL_NAME=//p' | head -n 1 | cut -c 1-64)"
+    name="$("${batch[@]}" "$target" "$(for_any_shell 'echo "SSHL_NAME=$(hostname -s)="')" 2>/dev/null | sed -n 's/^SSHL_NAME=\(.*\)=$/\1/p' | head -n 1 | cut -c 1-64)"
     [[ -n "$name" ]] || name="$(getent hosts "$1" | awk '{ sub(/\..*/, "", $2); print $2; exit }')"
     printf '%s' "$name"
 }

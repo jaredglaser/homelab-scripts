@@ -21,16 +21,21 @@ config_fails_with() {
 
 @test "a host that reports a bad name is listed and opened by its address (AC17)" {
     echo 192.0.2.9 > "$CACHE"
-    found 192.0.2.1 192.0.2.2
+    found 192.0.2.1 192.0.2.2 192.0.2.3
+    stub hostname 'printf "$REPORTED\n"'
     stub ssh 'case "$*" in
-        *@192.0.2.1*) echo "a banner"; printf "SSHL_NAME=x; touch \$T/ran\n" ;;
-        *) echo "SSHL_NAME=web" ;;
-    esac'
+        -G*) exit ;;
+        *@192.0.2.1*) echo "a banner"; export REPORTED="x; touch \$T/ran" ;;
+        *@192.0.2.3*) export REPORTED="nas\nevil" ;;
+        *) export REPORTED=web ;;
+    esac
+    bash -c "${!#}"'
     stub fzf 'cat > "$T/list"; printf "192.0.2.1\tx\n192.0.2.2\tx\n"'
     stub kitten 'case "$2" in ls) exit 1 ;; launch) echo 7 ;; esac'
     "$SRC/sshl-hosts.sh" scan
     grep -qP '^192.0.2.1\t192.0.2.1 +192.0.2.1  \(new\)$' "$T/list"
     grep -qP '^192.0.2.2\t192.0.2.2 +web  \(new\)$' "$T/list"
+    grep -qP '^192.0.2.3\t192.0.2.3 +192.0.2.3  \(new\)$' "$T/list"
     grep -q -- '--tab-title 192.0.2.1 --title 192.0.2.1 --env SSHL_HOST=192.0.2.1 sshl-pane.sh shell 192.0.2.1$' "$T/kitten.log"
     [[ ! -e "$T/ran" ]]
 }
@@ -38,7 +43,7 @@ config_fails_with() {
 @test "a scanned host can name only itself" {
     printf '192.0.2.9\tnas\n' > "$CACHE"
     found 192.0.2.1
-    stub ssh 'printf "SSHL_NAME=web\nSSHL_NAME=192.0.2.9\tevil\n"'
+    stub ssh 'printf "SSHL_NAME=web=\nSSHL_NAME=192.0.2.9\tevil=\n"'
     stub fzf 'cat > "$T/list"; printf "192.0.2.1\tx\n192.0.2.9\tx\n"'
     stub kitten 'case "$2" in ls) exit 1 ;; launch) echo 7 ;; esac'
     "$SRC/sshl-hosts.sh" scan

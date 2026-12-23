@@ -30,7 +30,7 @@ Press them, or click them at the bottom of the window.
 | `Ctrl+Shift+I` | Show ignored hosts, the ones you unticked |
 | `Ctrl+Shift+R` | Reconnect this pane |
 
-Drag a tab to move it. The mouse wheel scrolls, and the first key you press after that only returns to the prompt. Dragging over text copies it.
+Drag a tab to move it. Let go outside the tab bar, it becomes a window of its own, until you drag it back to the bar. The mouse wheel scrolls, and the first key you press after that only returns to the prompt. In a red tab that key is also typed. Dragging over text copies it.
 
 The line above a shell shows how many package updates the host has waiting. They are counted when the shell connects, once a day at most.
 
@@ -38,7 +38,7 @@ Closing the window or unticking a host ends nothing on the host. Type `exit` to 
 
 ## What a red tab means
 
-The host has no tmux, or tmux could not start. You get a plain shell, and closing the window or losing the connection ends it and whatever runs in it. Install tmux on the host, then press `Ctrl+Shift+R` in its tab.
+The host has no tmux, or tmux could not start. You get a plain shell, and closing the window or losing the connection ends it and whatever runs in it. Install tmux on the host, then press `Ctrl+Shift+R` in that shell.
 
 ## Going back to the old version
 

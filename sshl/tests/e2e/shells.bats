@@ -33,7 +33,7 @@ nothing_left() { refute pgrep -f "$T/state/sshl|sshl-(pane|strip|updates|hosts).
     until_ok 10 shows shell "$IP_pve01" "$seen"
 }
 
-@test "a host without tmux is marked until tmux is installed (AC3, AC4, w2, w3)" {
+@test "a host without tmux is marked until tmux is installed (AC3, AC4, AC10, w2, w3)" {
     host pve01 13
     host pve02 12 'mv /usr/bin/tmux /root/'
     open_sshl
@@ -50,6 +50,11 @@ nothing_left() { refute pgrep -f "$T/state/sshl|sshl-(pane|strip|updates|hosts).
     is 'NO TMUX: closing or dropping ends this shell' title "$IP_pve02"
     is pve02 tab_title "$IP_pve02"
     tab_bar_has 'srgb(215,0,95)'
+
+    # As far back as the hidden tmux of the other hosts (AC10).
+    send "$IP_pve02" 'seq 49900; echo co""unted\n'
+    until_ok 10 shows shell "$IP_pve02" '49900 counted'
+    is 1 eval 'k get-text --extent all --match "$(pane shell "$IP_pve02")" | grep -xE "[0-9]+" | head -n 1'
 
     # A count of updates that comes in late does not take the warning away.
     updates() {
