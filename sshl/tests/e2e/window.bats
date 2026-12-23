@@ -4,7 +4,7 @@
 load helper
 setup() { start_desktop; }
 teardown() {
-    TMUX_TMPDIR="$T" tmux -L first kill-server 2>/dev/null || true
+    for socket in first homelab; do TMUX_TMPDIR="$T" tmux -L "$socket" kill-server 2>/dev/null || true; done
     stop_desktop
 }
 
@@ -13,6 +13,8 @@ no_list() { refute k ls --match cmdline:sshl-hosts.sh; }
 cached() { cut -f1 "$SSHL_DIR_OVERRIDE/ips.cache" | tr '\n' ' '; }
 ignored() { cut -f1 "$SSHL_DIR_OVERRIDE/ignored.cache" | tr '\n' ' '; }
 TICK='Ticked hosts get a tab. Tab or right-click ticks a host, Enter applies, Esc cancels.'
+
+windows() { k ls | grep -c '"cmdline"'; }
 
 @test "each entry of the strip runs its action and gives the keyboard back (AC14, w12)" {
     host pve01 13
@@ -28,11 +30,15 @@ TICK='Ticked hosts get a tab. Tab or right-click ticks a host, Enter applies, Es
         key Return
         until_ok 5 shows shell "$1" "$2 $2"
     }
-    click 15 44     # K all keys
+    count="$(windows)"
+    # A slow press, which kitty itself does not take for a click.
+    point 15 44     # K all keys
+    xdotool mousedown 1 sleep 0.8 mouseup 1
     until_ok 5 eval 'k get-text | grep -q "Action aliases"'
     [[ "$(k get-text | grep -oE 'all_keys|jump_to_host|scan_for_hosts|ignored_hosts|reconnect|copy_to_clipboard' | sort -u | wc -l)" -ge 5 ]]
     key Escape
-    until_ok 5 shows shell "$IP_pve01" '~#'
+    # The list clears its text a moment before it is gone.
+    until_ok 5 is "$count" windows
     typing_reaches "$IP_pve01" after-keys
 
     click 28 44     # J jump to host
