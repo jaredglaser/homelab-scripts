@@ -30,7 +30,7 @@ Press them, or click them at the bottom of the window.
 | `Ctrl+Shift+I` | Show ignored hosts, the ones you unticked |
 | `Ctrl+Shift+R` | Reconnect this pane |
 
-Drag a tab to move it. Let go outside the tab bar, it becomes a window of its own, until you drag it back to the bar. The mouse wheel scrolls, and the first key you press after that only returns to the prompt. In a red tab that key is also typed. Dragging over text copies it.
+Drag a tab to move it. A tab dropped outside the bar becomes a window of its own. Drag it back to the bar to return it. The mouse wheel scrolls, and the first key you press after that only returns to the prompt. In a red tab that key is also typed. Dragging over text copies it.
 
 The line above a shell shows how many package updates the host has waiting. They are counted when the shell connects, once a day at most.
 
