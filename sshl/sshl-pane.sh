@@ -9,14 +9,13 @@ pane="$1" ip="$2"
 # Ctrl+Shift+R. It ends the pane's program, and the loop at the end starts it
 # again. The hangup goes to everything the program started, and to this script.
 restart() {
-    restarting=true trapped=true
+    restarting=true
     kill -HUP 0
 }
 restarting=false
 trap restart USR2
 # A window that closes sends more than one hangup, and another one would cut the cleanup short.
-trap '$restarting || { trap "" HUP TERM; exit; }' HUP
-trap 'trap "" HUP TERM; exit' TERM
+trap '$restarting || { trap "" HUP TERM; exit; }' HUP TERM
 
 # sshl checked the config when it started, but it may have been edited since.
 until ( load_config ); do read -rsp "Press Enter to try again." || exit; echo; done
@@ -39,8 +38,9 @@ ssh_opts=(-o LogLevel=ERROR -o ConnectTimeout=10 -o ServerAliveInterval=10 -o Se
 
 # Runs on the host. $1 is a line to print first in a new tmux session.
 # TERM is xterm-256color (kitty.conf), and every option here exists in tmux 3.1.
-# It exits with 44 when the shell was closed. Any other status means that the
-# script could not do its work, or did not even run.
+# Its answers: 42 no tmux, 43 tmux did not start, 44 the shell ended by itself,
+# 45 the session is gone for another reason. 44 comes from inside the session,
+# after the shell, because tmux also ends when the host goes down.
 remote='
 t() { $limit tmux -u -L sshl "$@"; }
 command -v tmux >/dev/null || exit 42
@@ -52,7 +52,10 @@ case $? in
 0) ;;
 124) limit="timeout -v --foreground 1"; t has-session; exit 43 ;;
 *) t -f /dev/null start-server \; source-file - \; new-session -d -s main \
-    sh -c "[ -z \"\$1\" ] || echo \"\$1\"; exec env -u TMUX -u TMUX_PANE \"\${SHELL:-/bin/sh}\" -l" sh "$1" <<EOF || exit 43
+    sh -c "[ -z \"\$1\" ] || echo \"\$1\"
+        env -u TMUX -u TMUX_PANE \"\${SHELL:-/bin/sh}\" -l
+        [ -n \"\$(tmux list-clients)\" ] || sleep 1
+        tmux detach-client -s main -E \"exit 44\"" sh "$1" <<EOF || exit 43
 set -g history-limit 50000
 set -g status off
 set -g prefix None
@@ -74,8 +77,10 @@ EOF
 ;;
 esac
 limit=
-t attach -t =main || { t has-session -t =main 2>/dev/null && exit 43; }
-exit 44'
+t attach -t =main && exit 45
+[ $? = 44 ] && exit 44
+t has-session -t =main 2>/dev/null && exit 43
+exit 45'
 
 say() { printf '\n\033[33m%s\033[0m\n' "$(fold -s -w "$(tput cols)" <<< "$1")"; }
 
@@ -84,137 +89,109 @@ mark() {
 }
 
 on_connected() {
-    trapped=true connected=true reached=true connected_at=$SECONDS
-    [[ "$mode" == tmux ]] || return
+    restarting=false login=true reached=true login_at=$SECONDS
+    [[ "$kind" == tmux ]] || return
+    ended="$ended_text"
     mark set-tab-title window_id "$name"
     mark set-tab-color window_id active_bg=NONE active_fg=NONE inactive_bg=NONE inactive_fg=NONE
     mark set-window-title id "$name"
-    stop_updates
     # timeout gives it a process group of its own, so Ctrl+Shift+R leaves it alone.
     timeout 130 "$SSHL_DIR/sshl-updates.sh" "$target" "$name" </dev/null >/dev/null 2>&1 &
-    updates_pid=$!
 }
 
-# Only while it is still a job of this script: its number may be another program's by now.
-stop_updates() {
-    # shellcheck disable=SC2046  # one number per word
-    ! in_list "$updates_pid" $(jobs -p) || kill "$updates_pid" 2>/dev/null
-}
-
-# Runs a command with the pane's terminal as its input and sets rc. It runs in
-# the background, because bash holds back a trap until a foreground command ends.
-# The status comes through fd 9: when the command ends just as a trap runs,
-# wait loses it, and a host without tmux would look like a shell that was closed.
-exec 9<> <(:)
+# Runs a command in the pane and sets rc. bash holds back a trap until a
+# foreground command ends, and wait can lose the status, or hang, when a signal
+# comes just as the command ends. So this reads the status from a pipe, which
+# also ends when a hangup takes the command.
+exec 7<> <(:) 8>&1
 await() {
-    { "$@" 9>&-; echo "$?" >&9; } <&0 &
-    local child=$!   # a trap starts jobs too
-    while trapped=false; wait "$child" 2>/dev/null; $trapped; do :; done
-    read -rt 1 -u 9 rc || rc=129   # a hangup ended it
+    exec 9< <(trap "" INT QUIT; "$@" >&8; echo $?)
+    while read -ru 9 rc; (( $? > 128 )); do :; done
+    rc="${rc:-129}"
 }
 
-# wait_enter [seconds]
+# wait_enter [seconds]. Without -icanon, Ctrl+D would count as a closed window.
 wait_enter() {
-    $restarting && return
-    await bash -c 'read -rs ${1:+-t "$1"}' _ "$@"
+    await bash -c 'stty -icanon; read -rs ${1:+-t "$1"}' _ "$@"
     stty sane
     (( rc != 1 )) || exit   # 1 is a closed window, more than 128 a timeout
 }
 
+# Runs ssh, or the pane's own command. On an automatic retry it collects what
+# ssh says, because that decides whether another try is allowed.
 run() {
-    connected=false restarting=false
-    await env --default-signal=INT,QUIT "$@"
+    local stderr=2 line
+    login=false errors=""
+    ! $reached_before || stderr=7
+    await env --default-signal=INT,QUIT "$@" 2>&"$stderr"
+    while read -t 0 -u 7 && read -rt 1 -u 7 line; do errors+="$line"$'\n'; done
     # A dropped connection leaves the terminal as the remote program set it:
     # raw, on the alternate screen, reporting the mouse.
     stty sane
-    printf '\033[?1049l\033[?1000;1002;1003;1006;2004;1l\033[?25h\033[0m\r'
-    ! $connected || (( SECONDS - connected_at < 60 )) || delay=5
-}
-
-# As run, for an automatic retry. ssh's own messages decide whether another try
-# is allowed: only a known network failure is, so no refused login is repeated.
-run_retry() {
-    local log errors
-    log="$(mktemp)" && exec 7>"$log" 8<"$log" && rm -f "$log"
-    run "$@" 2>&7
-    errors="$(cat <&8)"
-    exec 7>&- 8<&-
-    [[ -z "$errors" ]] || printf '%s\n' "$errors"
-    $connected || network_failure "$errors" || reached=false
+    printf '\033[?1049l\033[?1000;1002;1003;1006;2004;1l\033[?25h\033[0m\r%s' "$errors"
 }
 
 ended_text="The earlier shell on $name has ended, probably because the host restarted. This is a new one."
-ended="" connected=false connected_at=0 drops=0 reached=false delay=5 updates_pid=""
+ended="" login=false login_at=0 reached=false known=false delay=5 state=""
 trap on_connected USR1
-trap trapped=true INT
+trap : INT
 # shellcheck disable=SC2046  # one number per word
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 
-if [[ "$pane" == shell ]]; then
-    cmd="${host_left_cmd[$ip]:-$left_cmd}"
-else
-    cmd="${host_right_cmd[$ip]:-$right_cmd}"
-fi
+cmd="${host_right_cmd[$ip]:-$right_cmd}"
+[[ "$pane" != shell ]] || cmd="${host_left_cmd[$ip]:-$left_cmd}"
 cmd="$(fill "$cmd")"
 label="${cmd##* }"
 [[ "$label" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || label="$cmd"
-mode=custom
-if [[ -z "$cmd" ]]; then
-    mode=tmux
-elif [[ "$pane" == command ]]; then
+kind=custom
+[[ -n "$cmd" ]] || kind=tmux
+if [[ "$pane" == command ]]; then
     printf '\033]2;%s\033\\' "$label"
-    [[ "$cmd" != ssh\ * ]] || { mode="command"; cmd="ssh ${ssh_opts[*]@Q} ${cmd#ssh }"; }
+    [[ "$cmd" != ssh\ * ]] || kind="command"
 fi
 
 while :; do
-    case "$mode" in
-        tmux)  argv=(ssh "${ssh_opts[@]}" -t "$target" "$(for_any_shell "$remote" "$ended")") ;;
-        plain) argv=(ssh "${ssh_opts[@]}" "$target") ;;
-        *)     argv=(bash -c "$cmd") ;;
+    restarting=false reached_before=$reached opts=("${ssh_opts[@]}")
+    # What was typed while the connection was gone must not run in the shell.
+    # ssh reads the terminal only after this command, and takes the first one given.
+    [[ "$state" != lost* && "$state" != again ]] ||
+        opts=(-o "LocalCommand=kill -USR1 $$; bash -c 'stty -icanon; read -rsN 99999 -t 0.1; stty sane'" "${opts[@]}")
+    case "$kind" in
+        tmux)    run ssh "${opts[@]}" -t "$target" "$(for_any_shell "$remote" "$ended")" ;;
+        plain)   run ssh "${opts[@]}" "$target" ;;
+        command) run bash -c "ssh ${opts[*]@Q} ${cmd#ssh }" ;;
+        custom)  run bash -c "$cmd" ;;
     esac
-    if $reached; then run_retry "${argv[@]}"; else run "${argv[@]}"; fi
-
-    # A router may close the connection instead of giving a status, when it is
-    # asked to run something. Twice right after the login is taken for that.
-    ! $connected || (( rc == 255 && SECONDS - connected_at < 3 && ++drops )) || drops=0
-
-    if $restarting; then
-        ! $connected || [[ "$mode" != tmux ]] || ended="$ended_text"
+    if $login && (( SECONDS - login_at >= 2 )); then
         delay=5
-    elif [[ "$mode" == tmux ]] && $connected && (( drops > 1 || (rc < 128 && rc != 44) )); then
-        mark set-tab-color window_id active_bg=#d7005f active_fg=white inactive_bg=#5f0030 inactive_fg=white
-        mark set-window-title id "NO TMUX: closing or dropping ends this shell"
-        if (( rc == 43 )); then
-            say "tmux on $name did not start, so this is a plain shell. It ends if you close the window or the connection drops. The message from tmux is above."
-        else
-            say "tmux is not installed on $name, so this is a plain shell. It ends if you close the window or the connection drops. To protect it, install tmux on $name, then press Ctrl+Shift+R here."
-        fi
-        mode=plain ended="" drops=0
-        continue
-    elif [[ "$mode" == plain ]] && $connected && (( rc == 255 )); then
-        mark set-tab-title window_id "$name (lost)"
-        say "Lost the connection to $name. It has no tmux, so that shell and anything running in it has ended. Press Enter to open a new one."
-        reached=false
-        wait_enter
-    elif [[ "$mode" == custom ]] || (( rc != 255 || drops > 1 )); then
-        if [[ "$pane" == shell && "$mode" != custom ]]; then
-            say "You closed the shell on $name. Press Enter to open a new one."
-        else
-            say "$label on $name has ended. Press Enter to run it again."
-        fi
-        ended="" reached=false drops=0
-        wait_enter
-    elif $reached; then
-        if [[ "$pane" == shell ]]; then
-            mark set-tab-title window_id "$name (lost)"
-            ! $connected || ended="$ended_text"
-        fi
-        say "Lost the connection to $name. Trying again in $delay seconds. Press Enter to try now."
-        wait_enter "$delay"
-        delay=$(( delay < 30 ? delay * 2 : 60 ))
-    else
-        say "Could not connect to $name. The reason is above. Press Enter to try again."
-        wait_enter
+        [[ "$kind" == plain ]] || known=true
     fi
-    [[ "$mode" != plain ]] || mode=tmux
+    pane_state "$kind" "$rc" "$login" "$reached_before" "$known" "$errors"
+    ! $restarting || state=again
+
+    case "$state" in
+        again) delay=5 ;;
+        no_tmux|tmux_failed)
+            mark set-tab-color window_id active_bg=#d7005f active_fg=white inactive_bg=#5f0030 inactive_fg=white
+            mark set-window-title id "NO TMUX: closing or dropping ends this shell"
+            why="tmux on $name did not start" hint="The message from tmux is above."
+            [[ "$state" == tmux_failed ]] ||
+                why="tmux is not installed on $name" hint="To protect it, install tmux on $name, then press Ctrl+Shift+R here."
+            say "$why, so this is a plain shell. It ends if you close the window or the connection drops. $hint"
+            kind=plain ended=""
+            continue ;;
+        lost)
+            [[ "$pane" == command ]] || mark set-tab-title window_id "$name (lost)"
+            say "Lost the connection to $name. Trying again in $delay seconds. Press Enter to try now."
+            wait_enter "$delay"
+            delay=$(( delay < 30 ? delay * 2 : 60 )) ;;
+        closed) say "You closed the shell on $name. Press Enter to open a new one." ;;
+        ended)  say "$label on $name has ended. Press Enter to run it again." ;;
+        lost_plain)
+            mark set-tab-title window_id "$name (lost)"
+            say "Lost the connection to $name. It has no tmux, so that shell and anything running in it has ended. Press Enter to open a new one." ;;
+        unreachable) say "Could not connect to $name. The reason is above. Press Enter to try again." ;;
+    esac
+    [[ "$state" == again || "$state" == lost ]] || { ended="" reached=false; wait_enter; }
+    [[ "$kind" != plain ]] || kind=tmux
 done

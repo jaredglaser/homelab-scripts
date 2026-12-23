@@ -9,7 +9,7 @@ setup() {
     export T HOME="$T/home" XDG_STATE_HOME="$T/state" SSHL_DIR_OVERRIDE="$T/data" TMPDIR="$T/tmp"
     export PATH="$T/bin:$PATH" KITTY_WINDOW_ID=1 TERM=xterm-256color
     unset KITTY_LISTEN_ON TMUX
-    mkdir -p "$T"/{home,state,data,tmp,bin}
+    mkdir -p "$T"/{home,state/sshl,data,tmp,bin}
     CACHE="$T/data/ips.cache" IGNORED="$T/data/ignored.cache" CONFIG="$T/data/config"
     echo "subnet=192.0.2.0/24" > "$CONFIG"
     stub ssh 'exit 255'

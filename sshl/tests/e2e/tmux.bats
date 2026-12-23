@@ -65,6 +65,10 @@ check_tmux() {
     until_ok 20 shows shell "$IP_pve01" '60000 long'
     (( $(on "$ID_pve01" tmux -L sshl display -p -t main '#{history_size}') >= 45000 ))
     is 50000 on "$ID_pve01" tmux -L sshl show -gv history-limit
+
+    # The shell's own end is told apart from a lost connection on each version.
+    send "$IP_pve01" 'exit\n'
+    until_ok 5 shows shell "$IP_pve01" 'You closed the shell on pve01.'
 }
 
 steady() {

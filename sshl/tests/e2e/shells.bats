@@ -12,6 +12,10 @@ ask_to_close() {
 
 nothing_left() { refute pgrep -f "$T/state/sshl|sshl-(pane|strip|updates|hosts).sh .*(${IP_pve01//./[.]})|root@${IP_pve01//./[.]}"; }
 
+# A connection that ends within 2 seconds of a pane's first login could also be
+# a router that runs no commands, and is treated as one.
+first_login_over() { sleep 3; }
+
 @test "closing the window or a crash of kitty leaves the job running and nothing on the PC (AC1, AC2, AC23)" {
     host pve01 12
     open_sshl
@@ -84,6 +88,7 @@ nothing_left() { refute pgrep -f "$T/state/sshl|sshl-(pane|strip|updates|hosts).
     host pve01 12
     open_sshl
     until_ok 10 shows shell "$IP_pve01" '~#'
+    first_login_over
     docker kill "$ID_pve01"
     until_ok 5 shows shell "$IP_pve01" 'Lost the connection to pve01. Trying again in 5 seconds. Press Enter to try now.'
     until_ok 5 is 'pve01 (lost)' tab_title "$IP_pve01"
@@ -123,6 +128,7 @@ refuse_logins() {
     until_ok 10 shows shell "$IP_pve02" 'Permission denied (publickey). Could not connect to pve02. The reason is above. Press Enter to try again.'
 
     # The same after the host was reached: the connection drops, and the key is gone.
+    first_login_over
     refuse_logins "$ID_pve01"
     on "$ID_pve01" pkill -f '^sshd: root'
     until_ok 20 shows shell "$IP_pve01" 'Permission denied (publickey). Could not connect to pve01. The reason is above. Press Enter to try again.'
@@ -175,7 +181,8 @@ logins() { docker logs "$1" 2>&1 | grep -c '^Accepted'; }
     is tcsh on "$ID_pve02" tmux -L sshl display -p -t main '#{pane_current_command}'
     is '' on "$ID_pve01" tmux -L sshl show-environment -t main -g TMUX 2>/dev/null
 
-    # What fish and tcsh print first differs from a new shell after a restart of the host.
+    # The line that says the earlier shell ended goes through their quoting too.
+    first_login_over
     docker kill "$ID_pve02"
     until_ok 5 is 'pve02 (lost)' tab_title "$IP_pve02"
     docker start "$ID_pve02"
@@ -200,6 +207,14 @@ logins() { docker logs "$1" 2>&1 | grep -c '^Accepted'; }
     until_ok 15 shows command "$IP_router_255" 'htop on router-255 has ended. Press Enter to run it again.'
     seen="$(logins "$ID_router_255")"
     refute until_ok 8 eval '(( $(logins "$ID_router_1") > 5 || $(logins "$ID_router_255") > seen ))'
+    # Nor after a shell that lasted, whose end says nothing about commands.
+    for ip in "$IP_router_1" "$IP_router_255"; do
+        send "$ip" 'exit\n'
+        until_ok 5 shows shell "$ip" 'You closed the shell'
+        send "$ip" '\n'
+        until_ok 10 eval '(( $(text shell "$ip" | grep -c "so this is a plain shell") == 2 ))'
+        refute shows shell "$ip" 'Lost the connection'
+    done
 }
 
 @test "Ctrl+Shift+R on a dead connection still says it is lost and comes back by itself (AC7)" {
@@ -251,6 +266,7 @@ logins() { docker logs "$1" 2>&1 | grep -c '^Accepted'; }
     sed -i "\\|$IP_jump|d" "$SSHL_DIR_OVERRIDE/ips.cache"
     open_sshl
     until_ok 15 shows shell "$IP_pve01" '~#'
+    first_login_over
     refuse_logins "$ID_jump"
     # sshd closes such a connection without a word about the reason.
     on "$ID_jump" sh -c 'echo "MaxAuthTries 0" >> /etc/ssh/sshd_config.d/x.conf; kill -HUP 1; pkill -f "^sshd: root"'
@@ -277,4 +293,86 @@ logins() { docker logs "$1" 2>&1 | grep -c '^Accepted'; }
     open_sshl
     until_ok 20 shows shell "$IP_pve01" 'tmux on pve01 did not start, so this is a plain shell.'
     until_ok 5 shows shell "$IP_pve01" '~#'
+}
+
+@test "an orderly reboot, where tmux ends before the connection, is a lost connection (AC6, w7, w8)" {
+    host pve01 12
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    until_ok 10 on_quiet "$ID_pve01" tmux -L sshl list-clients -t main
+    first_login_over
+    on "$ID_pve01" pkill -TERM -x 'tmux: server'
+    docker stop -t 1 "$ID_pve01"
+    until_ok 5 shows shell "$IP_pve01" 'Lost the connection to pve01.'
+    until_ok 5 is 'pve01 (lost)' tab_title "$IP_pve01"
+    docker start "$ID_pve01"
+    until_ok 40 shows shell "$IP_pve01" 'The earlier shell on pve01 has ended, probably because the host restarted. This is a new one.'
+    until_ok 5 is pve01 tab_title "$IP_pve01"
+}
+
+@test "a network that goes away during a login is tried again, though ssh says nothing (AC7)" {
+    host pve01 12
+    # Resets every connection while the file cut exists, new ones after the server's banner.
+    python3 "$E2E/proxy.py" "$IP_pve01" "$T/cut" "$T/port" 3>&- &
+    proxy=$!
+    until_ok 5 test -s "$T/port"
+    printf 'Match host %s\n  HostName 127.0.0.1\n  Port %s\n' "$IP_pve01" "$(cat "$T/port")" >> "$T/ssh_config"
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    first_login_over
+    touch "$T/cut"
+    until_ok 5 is 'pve01 (lost)' tab_title "$IP_pve01"
+    until_ok 10 shows shell "$IP_pve01" 'Trying again in 10 seconds.'
+    rm "$T/cut"
+    until_ok 30 is pve01 tab_title "$IP_pve01"
+    kill "$proxy"
+}
+
+@test "Ctrl+C, quick reconnects and typing do not end or reach a shell that is only out of reach (AC7, w10)" {
+    host pve01 12
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    logins_after() { (( $(logins "$ID_pve01") > $1 )); }
+    for _ in 1 2; do
+        n="$(logins "$ID_pve01")"
+        key ctrl+shift+r
+        until_ok 5 logins_after "$n"
+    done
+    docker pause "$ID_pve01"
+    key ctrl+shift+r
+    sleep 1
+    key ctrl+c
+    until_ok 5 is 'pve01 (lost)' tab_title "$IP_pve01"
+    until_ok 5 shows shell "$IP_pve01" 'Lost the connection to pve01. Trying again in'
+    type_text 'touch /typed'
+    key Return
+    type_text 'touch /typed'
+    key ctrl+d
+    docker unpause "$ID_pve01"
+    until_ok 60 is pve01 tab_title "$IP_pve01"
+    type_text 'echo $((40+2))-back'
+    key Return
+    until_ok 5 shows shell "$IP_pve01" '42-back'
+    refute shows shell "$IP_pve01" 'touch /typed'
+    refute on_quiet "$ID_pve01" test -e /typed
+    refute shows shell "$IP_pve01" 'You closed the shell'
+}
+
+@test "Ctrl+D at a question does not close the pane (w10)" {
+    host pve01 12
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    type_text exit
+    key Return
+    until_ok 5 shows shell "$IP_pve01" 'You closed the shell on pve01.'
+    key ctrl+d
+    key Return
+    until_ok 5 shows shell "$IP_pve01" '~#'
+}
+
+@test "a host without base64 gets tmux like any other (AC20)" {
+    host pve01 12 'rm /usr/bin/base64'
+    open_sshl
+    until_ok 10 on_quiet "$ID_pve01" tmux -L sshl has-session -t main
+    refute shows shell "$IP_pve01" 'tmux is not installed'
 }

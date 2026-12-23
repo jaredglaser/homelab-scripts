@@ -66,31 +66,91 @@ config_fails_with() {
     grep -q 'StrictHostKeyChecking=accept-new' "$T/ssh.log"
 }
 
-@test "only a failure of the network is tried again, never a refused login (AC8)" {
+@test "what a pane does next, for every combination of facts (AC6, AC7, AC8, w10)" {
+    source "$SRC/sshl-lib.sh"
+    # kind, status, logged in, reached before, known to run commands, ssh's words, state
+    rows=(
+        'custom  *    *     *     *     *       ended'
+        '[tpc][!u]* * false false *     *       unreachable'
+        '[tpc][!u]* * false true  *     refused unreachable'
+        '[tpc][!u]* * false true  *     none    lost'
+        '[tpc][!u]* * false true  *     network lost'
+        'tmux    42   true  *     *     *       no_tmux'
+        'tmux    43   true  *     *     *       tmux_failed'
+        'tmux    44   true  *     *     *       closed'
+        'tmux    45   true  *     *     *       lost'
+        'tmux    0    true  *     true  *       lost'
+        'tmux    1    true  *     true  *       lost'
+        'tmux    130  true  *     true  *       lost'
+        'tmux    255  true  *     true  *       lost'
+        'tmux    0    true  *     false *       no_tmux'
+        'tmux    1    true  *     false *       no_tmux'
+        'tmux    130  true  *     false *       no_tmux'
+        'tmux    255  true  *     false *       no_tmux'
+        'plain   255  true  *     *     *       lost_plain'
+        'plain   [!2]* true *     *     *       closed'
+        'command 255  true  *     true  *       lost'
+        'command 255  true  *     false *       ended'
+        'command [!2]* true *     *     *       ended'
+    )
+    declare -A words=([none]="" [refused]="root@192.0.2.1: Permission denied (publickey)."
+                      [network]="ssh: connect to host 192.0.2.1 port 22: No route to host")
+    for facts in {tmux,plain,command,custom}" "{0,1,42,43,44,45,130,255}" "{true,false}" "{true,false}" "{true,false}" "{none,refused,network}; do
+        read -r kind status login reached known said <<< "$facts"
+        matches=0
+        for row in "${rows[@]}"; do
+            read -ra want <<< "$row"
+            # shellcheck disable=SC2053  # the rows are patterns
+            if [[ "$kind" == ${want[0]} && "$status" == ${want[1]} && "$login" == ${want[2]} &&
+                  "$reached" == ${want[3]} && "$known" == ${want[4]} && "$said" == ${want[5]} ]]; then
+                matches=$(( matches + 1 )) expected="${want[6]}"
+            fi
+        done
+        pane_state "$kind" "$status" "$login" "$reached" "$known" "${words[$said]}"
+        [[ "$matches $state" == "1 $expected" ]] || { echo "$facts: $state, $matches rows, last $expected"; false; }
+    done
+}
+
+@test "a refusal is told by what ssh says (AC8)" {
     source "$SRC/sshl-lib.sh"
     while IFS= read -r line; do
-        network_failure "$line" || { echo "not seen as the network: $line"; false; }
-    done <<'M'
-ssh: connect to host 192.0.2.1 port 22: No route to host
-ssh: connect to host 192.0.2.1 port 22: Connection refused
-ssh: Could not resolve hostname jump: Temporary failure in name resolution
-Connection timed out during banner exchange
-kex_exchange_identification: read: Connection reset by peer
-kex_exchange_identification: Connection closed by remote host
-channel 0: open failed: connect failed: No route to host
-M
-    while IFS= read -r line; do
-        refute network_failure "${line//|/$'\n'}" || { echo "seen as the network: $line"; false; }
+        pane_state tmux 255 false true false "${line//|/$'\n'}"
+        [[ "$state" == unreachable ]] || { echo "not seen as refused: $line"; false; }
     done <<'M'
 root@192.0.2.1: Permission denied (publickey).
 Received disconnect from 192.0.2.1 port 22:2: Too many authentication failures
 Host key verification failed.
-ssh: connect to host 192.0.2.1 port 22: Connection refused|root@192.0.2.1: Permission denied (publickey).
+Not allowed at this time
 root@192.0.2.7: Permission denied (publickey).|kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
-kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
-Connection closed by 192.0.2.1 port 22
+M
+    while IFS= read -r line; do
+        pane_state tmux 255 false true false "${line//|/$'\n'}"
+        [[ "$state" == lost ]] || { echo "seen as refused: $line"; false; }
+    done <<'M'
+ssh: connect to host 192.0.2.1 port 22: No route to host
+Connection timed out during banner exchange
+kex_exchange_identification: Connection closed by remote host
+channel 0: open failed: connect failed: No route to host|stdio forwarding failed|Connection closed by UNKNOWN port 65535
 
 M
+}
+
+@test "a script reaches the host's sh unchanged, whatever its characters" {
+    source "$SRC/sshl-lib.sh"
+    script=$'printf "%s|" "$1" \'a  b! é\' "\\\\n" "\\0101" \\\n  `echo 50%`; echo "\x24{x:-~}"'
+    [[ "$(bash -c "$(for_any_shell "$script" 'an argument')")" == "$(bash -c "$script" _ 'an argument')" ]]
+    [[ "$(for_any_shell "$script")" != *$'\n'* && "$(for_any_shell "$script")" != *'!'* ]]
+}
+
+@test "Ctrl+Shift+R asks for one new connection, not for a loop" {
+    stub ssh '[[ "$(wc -l < "$T/ssh.log")" != 1 ]] || sleep 5; exit 255'
+    # Its terminal and its process group are its own, as in kitty.
+    timeout 4 script -qec "'$SRC/sshl-pane.sh' shell 192.0.2.1" /dev/null </dev/null >"$T/out" 3>&- &
+    until grep -q . "$T/ssh.log" 2>/dev/null; do sleep 0.02; done
+    pkill -USR2 -o -f "^bash $SRC/sshl-pane.sh shell"
+    for _ in {1..60}; do ! grep -q 'Press Enter to try again' "$T/out" || break; sleep 0.05; done
+    [[ "$(wc -l < "$T/ssh.log")" == 2 ]] || { cat "$T/ssh.log"; false; }
+    pkill -o -f "^bash $SRC/sshl-pane.sh shell"
 }
 
 @test "a tab dragged while the list was open keeps its new place, and an added host stays (AC13)" {

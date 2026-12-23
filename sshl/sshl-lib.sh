@@ -14,19 +14,32 @@ SSH_BATCH=(ssh -n -o BatchMode=yes -o ConnectTimeout=5 -o ServerAliveInterval=5
 
 # for_any_shell <script> [argument]: the command that runs a sh script on a
 # host. The host's login shell reads it first, and fish and tcsh do not take
-# the quotes and line breaks of a script, so those travel encoded.
+# the quotes and line breaks of a script, so those travel as numbers.
 for_any_shell() {
-    printf "exec sh -c 's=\$(echo \"\$1\" | base64 -d) || exit 42; shift; eval \"\$s\"' sshl %s '%s'" \
-        "$(base64 -w 0 <<< "$1")" "${2:-}"
+    printf "exec sh -c 's=\$(printf %%b \"\$1\"); shift; eval \"\$s\"' sshl '%s' '%s'" \
+        "$(printf %s "$1" | od -An -v -to1 | tr -d '\n' | sed 's/ /\\0/g')" "${2:-}"
 }
 
-# network_failure <ssh's messages>: whether they show that no login was refused,
-# because nothing got as far as one.
-network_failure() {
-    [[ ! "$1" =~ [Dd]enied|[Aa]uthentication|'verification failed' ]] || return
-    [[ "$1" =~ (^|$'\n')ssh:\ |'connect failed:'|'Connection timed out' ]] && return
-    # From behind a jump host, "UNKNOWN port", this can be the jump host's refusal.
-    [[ "$1" == *kex_exchange* && "$1" != *'UNKNOWN port'* ]]
+# pane_state <kind> <status> <login> <reached> <known> <errors>: sets state to
+# what happened in a pane whose program is over. login: this try got in. reached:
+# an earlier one did, and the shell has not ended on purpose since. known: this
+# host runs commands, which not every router does. "closed" needs an answer from
+# the host and a refusal needs ssh's own words. The rest is a lost connection.
+pane_state() {
+    case "$1 $2 $3" in
+        custom*)      state=ended ;;
+        *" false")
+            state=unreachable
+            ! $4 || [[ "$6" =~ [Dd]enied|[Aa]uthentication|'verification failed'|'Not allowed' ]] || state=lost ;;
+        "tmux 42 "*)  state=no_tmux ;;
+        "tmux 43 "*)  state=tmux_failed ;;
+        "tmux 44 "*)  state=closed ;;
+        "tmux 45 "*)  state=lost ;;
+        tmux*)        state=no_tmux; ! $5 || state=lost ;;
+        "plain 255 "*) state=lost_plain ;;
+        plain*)       state=closed ;;
+        *)            state=ended; [[ "$2 $5" != "255 true" ]] || state=lost ;;
+    esac
 }
 
 die() {
