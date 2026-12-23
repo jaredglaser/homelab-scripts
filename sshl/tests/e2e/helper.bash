@@ -41,8 +41,13 @@ stop_desktop() {
     kill "$XVFB" 2>/dev/null || true
     (( ${#HOSTS[@]} == 0 )) || docker rm -f "${HOSTS[@]}" >/dev/null
     docker network rm "$NET" >/dev/null
+    # kitty writes to its cache until it is gone.
+    until_ok 10 all_ended
     rm -rf "$T"
 }
+
+# Whether everything that this test started has ended. It all has E2E_DIR in its environment.
+all_ended() { ! env -u E2E_DIR grep -qxzF "E2E_DIR=$T" /proc/[0-9]*/environ 2>/dev/null; }
 
 # host <name> <debian> [setup command]: starts a container, waits for its sshd
 # and saves it in ips.cache. Its address goes in IP_<name>.

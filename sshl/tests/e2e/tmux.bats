@@ -60,6 +60,8 @@ check_tmux() {
     until_ok 5 is 2 on "$ID_pve01" tmux display -p '#{session_windows}'
     is 1 on "$ID_pve01" tmux -L sshl display -p -t main '#{session_windows}'
     send "$IP_pve01" 'tmux kill-server\n'
+    # Until it has closed, that tmux reads what is typed.
+    until_ok 5 shows shell "$IP_pve01" '[server exited] root@pve01:~#'
 
     send "$IP_pve01" 'seq 60000 | tail -n 55000; echo long\n'
     until_ok 20 shows shell "$IP_pve01" '60000 long'
