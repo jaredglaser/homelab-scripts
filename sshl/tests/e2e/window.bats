@@ -49,7 +49,7 @@ TICK='Ticked hosts get a tab. Tab or right-click ticks a host, Enter applies, Es
     typing_reaches "$IP_pve02" after-scan
 
     click 65 44     # I ignored hosts
-    until_ok 5 list_shows 'No ignored hosts.'
+    until_ok 5 k ls --match cmdline:sshl-hosts.sh
     key Return
     until_ok 5 no_list
     typing_reaches "$IP_pve02" after-ignored

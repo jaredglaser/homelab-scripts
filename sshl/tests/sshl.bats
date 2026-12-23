@@ -55,6 +55,11 @@ C
     stub mosh 'exit 0'
     run "$SRC/sshl-pane.sh" shell 192.0.2.2 </dev/null
     [[ "$(cat "$T/mosh.log")" == 'root@192.0.2.2' ]]
+
+    # That line for one host is a choice, so it is not replaced by tmux either.
+    echo 'host.192.0.2.3.left_cmd=ssh {user}@{ip}' >> "$CONFIG"
+    run "$SRC/sshl-pane.sh" shell 192.0.2.3 </dev/null
+    [[ "$(tail -n 1 "$T/ssh.log")" == 'root@192.0.2.3' && ! -e "$T/kitten.log" ]]
 }
 
 @test "a config, hosts and ignored hosts of the old version keep working (AC19, w22)" {
@@ -125,7 +130,7 @@ P
     files | cmp - "$T/before"
 }
 
-@test "sshl --rebuild is gone (AC25)" {
+@test "sshl --rebuild is gone (AC25, w32)" {
     run "$SRC/sshl" --rebuild
     [[ "$status" -ne 0 && "$output" == 'Unknown argument: --rebuild. sshl takes none. See sshl --help.' ]]
     [[ ! -e "$T/kitty.log" ]]
@@ -133,7 +138,7 @@ P
     [[ "$status" -eq 0 && "$output" != *rebuild* ]]
 }
 
-@test "mistakes in the config name the line (w23, w24, w25)" {
+@test "mistakes in the config name the line (w23, w24, w25, w33)" {
     config_fails_with 'colour=red' "Error: line 2 of $CONFIG: unknown key 'colour'. Check the spelling, or delete the line."
     config_fails_with 'layuot' "Error: line 2 of $CONFIG: unknown key 'layuot'. Check the spelling, or delete the line."
     for bad in '-iL /etc/passwd' 10.1.0.0/33 10.1.0 10.1.0.300 10.1.9-3.1; do
@@ -142,6 +147,35 @@ P
     config_fails_with 'host.10.1.0.name=web' "Error: line 2 of $CONFIG: '10.1.0' is not a valid address. Fix or delete the line."
     config_fails_with "host.10.1.0.1.name=it's" "Error: line 2 of $CONFIG: 'it's' is not a valid name. Fix or delete the line."
     config_fails_with 'default_user=-oProxyCommand=id' "Error: line 2 of $CONFIG: '-oProxyCommand=id' is not a valid name. Fix or delete the line."
+    config_fails_with 'layout=diagonal' "Error: line 2 of $CONFIG: 'diagonal' is not a valid layout. Fix or delete the line."
+}
+
+@test "a config that cannot be created says what to check (w34)" {
+    rm -r "$T/data"
+    run "$SRC/sshl"
+    [[ "$status" -ne 0 && "$output" == *"Error: could not create $CONFIG. Check its folder's permissions and the free disk space." ]]
+}
+
+# Runs a script on a terminal that is then closed: bash shows a prompt only there.
+on_terminal() { run timeout 5 script -qec "'$SRC/$1' ${*:2}" /dev/null </dev/null; }
+
+@test "a pane whose config has a mistake waits for Enter (w28)" {
+    echo 'colour=red' >> "$CONFIG"
+    on_terminal sshl-pane.sh shell 192.0.2.1
+    [[ "$output" == *"unknown key 'colour'"*'Press Enter to try again.'* ]]
+    [[ ! -e "$T/ssh.log" ]]
+}
+
+@test "a scan that fails gives the reason and waits for Enter (w27, w30, w31)" {
+    stub nmap 'echo "no route" >&2; exit 1'
+    on_terminal sshl-hosts.sh scan
+    [[ "$output" == *'Scanning 192.0.2.0/24 for hosts...'*'no route'*'Error: nmap could not scan 192.0.2.0/24. Its message is above.'*'Press Enter to close.'* ]]
+    [[ ! -e "$T/fzf.log" ]]
+}
+
+@test "a list of ignored hosts with nothing in it says so (w29)" {
+    run "$SRC/sshl-hosts.sh" ignored </dev/null
+    [[ "$output" == 'No ignored hosts.' && ! -e "$T/fzf.log" ]]
 }
 
 @test "a saved host that is not an address is skipped with a warning, a repeated one is read once (w26)" {
