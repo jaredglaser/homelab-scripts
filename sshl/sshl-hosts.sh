@@ -4,28 +4,31 @@
 set -uo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/sshl-lib.sh"
 
-# The tab closes with this script, so a message has to be waited for.
-[[ "$1" == first ]] || trap '(( $? == 0 )) || read -rsp "Press Enter to close."' EXIT
+# The tab closes with this script, so a message has to be waited for. Not with
+# the lock held: kitty needs it to save the tab order.
+[[ "$1" == first ]] || trap '(( $? == 0 )) || { unlock_hosts; read -rsp "Press Enter to close."; }' EXIT
 
 load_config
 read_hosts
 require fzf
 
-# choose <ticked> <header>: a list of the "<ip><TAB><text>" lines on stdin, the
-# first <ticked> of them ticked. Prints the ticked addresses. Fails when it is
-# cancelled.
+# choose <ticked> <header>: a list of the "<ip><TAB><text>" lines in rows, the
+# first <ticked> of them ticked. Sets ticked to the ticked addresses. Ends the
+# script when it is cancelled, or with fzf's message when fzf cannot show it.
 choose() {
-    local ticks="" rc i
+    local ticks="" out rc i
     for (( i = 1; i <= $1; i++ )); do ticks+="pos($i)+select+"; done
     # fzf gives the highlighted line when nothing is ticked. A search that
     # matches nothing hides every line, and then it gives only the ticked ones.
-    fzf --multi --reverse --no-sort --delimiter='\t' --with-nth=2 \
+    out="$(fzf --multi --reverse --no-sort --delimiter='\t' --with-nth=2 \
         --header="$(fold -s -w "$(( $(tput cols) - 4 ))" <<< "$2")" \
         --bind="start:unbind(zero),load:${ticks}first" \
         --bind='enter:rebind(zero)+change-query(no/such/host)' --bind='zero:accept' \
-        --bind='double-click:ignore' | cut -f1
-    rc=${PIPESTATUS[0]}
-    (( rc <= 1 ))
+        --bind='double-click:ignore' <<< "${rows%$'\n'}")"
+    rc=$?
+    (( rc != 130 )) || exit 0
+    (( rc <= 1 )) || exit "$rc"
+    mapfile -t ticked < <(cut -f1 <<< "$out" | grep .)
 }
 
 row() {
@@ -51,8 +54,11 @@ scan() {
 
 # The marker keeps a login banner from being read as the name.
 remote_name() {
-    local name
-    name="$("${SSH_BATCH[@]}" "${host_user[$1]:-$default_user}@$1" 'echo "SSHL_NAME=$(hostname -s)"' 2>/dev/null | sed -n 's/^SSHL_NAME=//p')"
+    local name target="${host_user[$1]:-$default_user}@$1" batch=("${SSH_BATCH[@]}")
+    # A new host's key is accepted, unless your ssh config has a rule of its own.
+    ! ssh -G "$target" | grep -qx 'stricthostkeychecking ask' || batch+=(-o StrictHostKeyChecking=accept-new)
+    # One line at most, because every line that comes out of here names a host.
+    name="$("${batch[@]}" "$target" "$(for_any_shell 'echo "SSHL_NAME=$(hostname -s)"')" 2>/dev/null | sed -n 's/^SSHL_NAME=//p' | head -n 1 | cut -c 1-64)"
     [[ -n "$name" ]] || name="$(getent hosts "$1" | awk '{ sub(/\..*/, "", $2); print $2; exit }')"
     printf '%s' "$name"
 }
@@ -66,7 +72,7 @@ open_tab() {
 
 pick_hosts() {
     local ip rows="" header="Ticked hosts get a tab. Tab or right-click ticks a host, Enter applies, Esc cancels."
-    local -a new=() ticked=() was_ticked=("${ips[@]}") dropped=() kept=()
+    local -a new=() was_ticked=("${ips[@]}") dropped=() kept=()
     scan
     for ip in "${found[@]}"; do
         in_list "$ip" "${ips[@]}" "${ignored_ips[@]}" || new+=("$ip")
@@ -85,8 +91,7 @@ pick_hosts() {
         for ip in "${new[@]}"; do rows+="$(row "$ip" "  (new)")"$'\n'; done
     fi
 
-    rows="$(printf '%s' "$rows" | choose "${#was_ticked[@]}" "$header")" || exit 0
-    mapfile -t ticked < <(printf '%s' "${rows:+$rows$'\n'}")
+    choose "${#was_ticked[@]}" "$header"
     (( ${#ticked[@]} > 0 )) || die "At least one host needs a tab, so nothing was changed."
     for ip in "${was_ticked[@]}"; do
         in_list "$ip" "${ticked[@]}" || dropped+=("$ip")
@@ -124,11 +129,10 @@ pick_ignored() {
     local -a kept=()
     (( ${#ignored_ips[@]} > 0 )) || die "No ignored hosts."
     for ip in "${ignored_ips[@]}"; do rows+="$(row "$ip")"$'\n'; done
-    rows="$(printf '%s' "$rows" | choose 0 "Tick a host to offer it again in the next scan. Tab or right-click ticks, Enter applies, Esc cancels.")" || exit 0
+    choose 0 "Tick a host to offer it again in the next scan. Tab or right-click ticks, Enter applies, Esc cancels."
     lock_hosts
     read_hosts
-    # shellcheck disable=SC2086  # one address per word
-    for ip in "${ignored_ips[@]}"; do in_list "$ip" $rows || kept+=("$ip"); done
+    for ip in "${ignored_ips[@]}"; do in_list "$ip" "${ticked[@]}" || kept+=("$ip"); done
     ignored_ips=("${kept[@]}")
     save_hosts
 }

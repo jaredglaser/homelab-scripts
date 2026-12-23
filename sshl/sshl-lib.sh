@@ -198,7 +198,6 @@ pane_args() {
 }
 
 # Matches a host's tab or panes in kitty. Not by a user variable, because a
-# program on a host can set those.
-host_match() {
-    printf 'env:SSHL_HOST=^%s$' "${1//./[.]}"
-}
+# program on a host can set those. A dot matches any character, but no other
+# address has its three dots in the same places.
+host_match() { printf 'env:SSHL_HOST=^%s$' "$1"; }

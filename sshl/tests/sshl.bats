@@ -35,9 +35,77 @@ config_fails_with() {
     [[ ! -e "$T/ran" ]]
 }
 
+@test "a scanned host can name only itself" {
+    printf '192.0.2.9\tnas\n' > "$CACHE"
+    found 192.0.2.1
+    stub ssh 'printf "SSHL_NAME=web\nSSHL_NAME=192.0.2.9\tevil\n"'
+    stub fzf 'cat > "$T/list"; printf "192.0.2.1\tx\n192.0.2.9\tx\n"'
+    stub kitten 'case "$2" in ls) exit 1 ;; launch) echo 7 ;; esac'
+    "$SRC/sshl-hosts.sh" scan
+    [[ "$(cat "$CACHE")" == $'192.0.2.9\tnas\n192.0.2.1\tweb' ]]
+}
+
+@test "logins that nobody watches ask nothing, and no login shares a connection" {
+    found 192.0.2.1
+    "$SRC/sshl-hosts.sh" scan
+    "$SRC/sshl-updates.sh" root@192.0.2.1 web
+    [[ "$(grep -v '^-G' "$T/ssh.log" | grep -- '-o BatchMode=yes' | grep -c -- '-o ControlPath=none -o RemoteCommand=none')" == 2 ]]
+    : > "$T/ssh.log"
+    for pane in shell command; do run "$SRC/sshl-pane.sh" "$pane" 192.0.2.1 </dev/null; done
+    [[ "$(grep -c -- '-o ControlPath=none -o RemoteCommand=none' "$T/ssh.log")" == 2 ]]
+    refute grep -q BatchMode "$T/ssh.log"
+}
+
+@test "a scan accepts new host keys, unless your ssh config has a rule for them" {
+    found 192.0.2.1
+    stub ssh '[[ "$1" != -G ]] || echo stricthostkeychecking true'
+    "$SRC/sshl-hosts.sh" scan
+    refute grep -q StrictHostKeyChecking "$T/ssh.log"
+    stub ssh '[[ "$1" != -G ]] || echo stricthostkeychecking ask'
+    "$SRC/sshl-hosts.sh" scan
+    grep -q 'StrictHostKeyChecking=accept-new' "$T/ssh.log"
+}
+
+@test "only a failure of the network is tried again, never a refused login (AC8)" {
+    source "$SRC/sshl-lib.sh"
+    while IFS= read -r line; do
+        network_failure "$line" || { echo "not seen as the network: $line"; false; }
+    done <<'M'
+ssh: connect to host 192.0.2.1 port 22: No route to host
+ssh: connect to host 192.0.2.1 port 22: Connection refused
+ssh: Could not resolve hostname jump: Temporary failure in name resolution
+Connection timed out during banner exchange
+kex_exchange_identification: read: Connection reset by peer
+kex_exchange_identification: Connection closed by remote host
+channel 0: open failed: connect failed: No route to host
+M
+    while IFS= read -r line; do
+        refute network_failure "${line//|/$'\n'}" || { echo "seen as the network: $line"; false; }
+    done <<'M'
+root@192.0.2.1: Permission denied (publickey).
+Received disconnect from 192.0.2.1 port 22:2: Too many authentication failures
+Host key verification failed.
+ssh: connect to host 192.0.2.1 port 22: Connection refused|root@192.0.2.1: Permission denied (publickey).
+root@192.0.2.7: Permission denied (publickey).|kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
+kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
+Connection closed by 192.0.2.1 port 22
+
+M
+}
+
+@test "a tab dragged while the list was open keeps its new place, and an added host stays (AC13)" {
+    printf '192.0.2.1\tone\n192.0.2.2\ttwo\n' > "$CACHE"
+    stub fzf 'printf "192.0.2.2\ttwo\n192.0.2.3\tthree\n192.0.2.1\tone\n" > "$SSHL_DIR_OVERRIDE/ips.cache"
+        printf "192.0.2.1\tx\n192.0.2.2\tx\n"'
+    stub kitten ':'
+    "$SRC/sshl-hosts.sh" scan
+    [[ "$(cut -f2 "$CACHE" | tr '\n' ' ')" == 'two three one ' ]]
+}
+
 @test "the session file holds only addresses and plain names (AC17)" {
     printf '192.0.2.1\tx\\nlaunch touch\n192.0.2.2\tweb\n' > "$CACHE"
     "$SRC/sshl"
+    [[ "$(stat -c %a "$T/state/sshl")" == 700 ]]
     grep '^new_tab' "$T/state/sshl/hosts.kitty-session" | tr '\n' ' ' | grep -qx 'new_tab 192.0.2.1 new_tab web '
 }
 
@@ -60,6 +128,27 @@ C
     echo 'host.192.0.2.3.left_cmd=ssh {user}@{ip}' >> "$CONFIG"
     run "$SRC/sshl-pane.sh" shell 192.0.2.3 </dev/null
     [[ "$(tail -n 1 "$T/ssh.log")" == 'root@192.0.2.3' && ! -e "$T/kitten.log" ]]
+}
+
+@test "a pane that gets several hangups still ends its updates check (AC23)" {
+    # The login works, and the check hangs on the host.
+    stub ssh 'case "$*" in
+        *BatchMode*) echo $$ >> "$T/check.pid" ;;
+        *) kill -USR1 "$(grep -oP "kill -USR1 \K[0-9]+" <<< "$*")" ;;
+    esac
+    exec sleep 30'
+    for i in {1..8}; do
+        "$SRC/sshl-pane.sh" shell 192.0.2.1 </dev/null >/dev/null 2>&1 &
+        pane=$!
+        for _ in {1..500}; do (( $(wc -l < <(cat "$T/check.pid" 2>/dev/null)) < i )) || break; sleep 0.01; done
+        for _ in {1..5}; do kill -HUP "$pane" 2>/dev/null || break; done
+        wait "$pane" || true
+    done
+    [[ "$(wc -l < "$T/check.pid")" == 8 ]]
+    # One that has ended but still waits to be collected, state Z, is gone too.
+    left() { ps -o stat= -p "$(paste -sd, "$T/check.pid")" | grep -q '^[^Z]'; }
+    for _ in {1..20}; do left || break; sleep 0.05; done
+    refute left
 }
 
 @test "a config, hosts and ignored hosts of the old version keep working (AC19, w22)" {
@@ -130,27 +219,6 @@ P
     files | cmp - "$T/before"
 }
 
-@test "a pane that gets several hangups still ends its updates check (AC23)" {
-    # The login works, and the check hangs on the host.
-    stub ssh 'case "$*" in
-        *BatchMode*) echo $$ >> "$T/check.pid" ;;
-        *) kill -USR1 "$(grep -oP "kill -USR1 \K[0-9]+" <<< "$*")" ;;
-    esac
-    exec sleep 30'
-    for i in {1..8}; do
-        "$SRC/sshl-pane.sh" shell 192.0.2.1 </dev/null >/dev/null 2>&1 &
-        pane=$!
-        for _ in {1..500}; do (( $(wc -l < <(cat "$T/check.pid" 2>/dev/null)) < i )) || break; sleep 0.01; done
-        for _ in {1..5}; do kill -HUP "$pane" 2>/dev/null || break; done
-        wait "$pane" || true
-    done
-    [[ "$(wc -l < "$T/check.pid")" == 8 ]]
-    # One that has ended but still waits to be collected, state Z, is gone too.
-    left() { ps -o stat= -p "$(paste -sd, "$T/check.pid")" | grep -q '^[^Z]'; }
-    for _ in {1..20}; do left || break; sleep 0.05; done
-    refute left
-}
-
 @test "sshl --rebuild is gone (AC25, w32)" {
     run "$SRC/sshl" --rebuild
     [[ "$status" -ne 0 && "$output" == 'Unknown argument: --rebuild. sshl takes none. See sshl --help.' ]]
@@ -192,6 +260,15 @@ on_terminal() { run timeout 5 script -qec "'$SRC/$1' ${*:2}" /dev/null </dev/nul
     on_terminal sshl-hosts.sh scan
     [[ "$output" == *'Scanning 192.0.2.0/24 for hosts...'*'no route'*'Error: nmap could not scan 192.0.2.0/24. Its message is above.'*'Press Enter to close.'* ]]
     [[ ! -e "$T/fzf.log" ]]
+}
+
+@test "an fzf that is too old leaves its message on the screen" {
+    echo 192.0.2.1 | tee "$CACHE" > "$IGNORED"
+    stub fzf 'echo "unsupported key: load" >&2; exit 2'
+    for list in scan ignored; do
+        on_terminal sshl-hosts.sh "$list"
+        [[ "$output" == *'unsupported key: load'*'Press Enter to close.'* ]] || { echo "$output"; false; }
+    done
 }
 
 @test "a list of ignored hosts with nothing in it says so (w29)" {
@@ -251,16 +328,6 @@ on_terminal() { run timeout 5 script -qec "'$SRC/$1' ${*:2}" /dev/null </dev/nul
     tail -n 1 "$T/kitten.log" | grep -q 'web · 1 update$'
 }
 
-@test "moved tabs change places, and hosts without a tab keep theirs (AC13)" {
-    printf '192.0.2.1\tone\n192.0.2.2\ttwo\n192.0.2.3\tthree\n192.0.2.4\tfour\n' > "$CACHE"
-    save_order() {
-        SSHL_CACHE="$CACHE" SSHL_LOCK="$T/lock" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$T/py:$SRC/kitty" python3 -c "$1"
-    }
-    mkdir -p "$T/py/kitty"
-    echo 'class Window: pass' > "$T/py/kitty/window.py"
-    save_order 'import watcher; watcher.save(["192.0.2.4", "192.0.2.1", "192.0.2.3"])'
-    [[ "$(cut -f2 "$CACHE" | tr '\n' ' ')" == 'four two one three ' ]]
-}
 @test "the updates count is the number of packages that apt lists" {
     # The host's side runs here, with an apt of its own.
     stub ssh 'exec sh -c "${!#}"'
@@ -279,3 +346,13 @@ on_terminal() { run timeout 5 script -qec "'$SRC/$1' ${*:2}" /dev/null </dev/nul
     [[ "$(wc -l < "$T/ssh.log")" == 1 && ! -e "$T/kitten.log" ]]
 }
 
+@test "moved tabs change places, and hosts without a tab keep theirs (AC13)" {
+    printf '192.0.2.1\tone\n192.0.2.2\ttwo\n192.0.2.3\tthree\n192.0.2.4\tfour\n' > "$CACHE"
+    save_order() {
+        SSHL_CACHE="$CACHE" SSHL_LOCK="$T/lock" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$T/py:$SRC/kitty" python3 -c "$1"
+    }
+    mkdir -p "$T/py/kitty"
+    echo 'class Window: pass' > "$T/py/kitty/window.py"
+    save_order 'import watcher; watcher.save(["192.0.2.4", "192.0.2.1", "192.0.2.3"])'
+    [[ "$(cut -f2 "$CACHE" | tr '\n' ' ')" == 'four two one three ' ]]
+}
