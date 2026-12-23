@@ -347,8 +347,7 @@ E
     mkdir "$T/bin"
     printf '#!/bin/bash\n{ sleep 2; cat; } | "%s" "$@"\n' "$(command -v fzf)" > "$T/bin/fzf"
     chmod +x "$T/bin/fzf"
-    PATH="$T/bin:$PATH"
-    open_sshl
+    PATH="$T/bin:$PATH" open_sshl
     until_ok 10 shows shell "$IP_pve01" '~#'
     cut -f1 "$SSHL_DIR_OVERRIDE/ips.cache" > "$T/found"
     key ctrl+shift+s
@@ -364,8 +363,7 @@ E
     host pve01 13
     printf '#!/bin/bash\nsleep 2\n' > "$T/nmap"
     chmod +x "$T/nmap"
-    PATH="$T:$PATH"
-    open_sshl
+    PATH="$T:$PATH" open_sshl
     until_ok 10 shows shell "$IP_pve01" '~#'
     for _ in 1 2 3 4; do click 45 44; done
     until_ok 5 list_shows 'Scanning'
