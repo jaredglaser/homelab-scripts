@@ -20,11 +20,11 @@ Each script lives in its own subdirectory:
 
 ## Critical Rules
 
-1. **Never commit machine-specific or sensitive files**: Anything with IPs, credentials, local paths, or runtime-generated state belongs in `.gitignore`. The committed version is always a `.example` template. When adding a new script, identify its equivalents upfront and gitignore them before the first commit.
+1. **Never commit machine-specific or sensitive files**: Anything with IPs, credentials, local paths, or runtime-generated state belongs in `.gitignore`. The committed version is always a `.example` template. When adding a new script, identify its equivalents upfront and gitignore them before the first commit. Committed files also carry no trace of the authoring machine: proxy handling, sandbox paths, rate-limit fallbacks, "as in a cloud session".
 2. **File creation**: Prefer editing existing files over creating new ones.
 3. **Scope discipline**: When asked to plan, research, or review, produce only that deliverable. Do not start executing unless explicitly asked.
 4. **Commit scope**: Only commit files relevant to the current task.
-5. **Verify before claiming fixed**: Run the relevant script path (or at minimum `bash -n`) before reporting a fix as done. Don't claim success without evidence.
+5. **Verify before claiming fixed**: Run the relevant script path (or at minimum `bash -n`) before reporting a fix as done. Don't claim success without evidence. A substitute is not verification: when the real package, distro or host cannot be reached, name the blocked host and stop.
 6. **No claudisms in written output**: Applies to code, comments, commit messages, and docs. Banned: em dashes, en dashes, `--` as a dash substitute, vocabulary tells ("leverage", "utilize", "delve", "robust", "comprehensive", "meticulous", "facilitate", "it's worth noting"), performative qualifiers ("carefully", "thoroughly"), boilerplate sign-offs. Use plain alternatives.
 7. **Document automation in rollback steps**: When a script re-applies state via apt/dpkg hooks, cron, systemd timers, or file watchers, its README's recovery/rollback section must include the step to disable that automation. Otherwise restoring from a backup gets undone on the next trigger.
 
@@ -71,18 +71,14 @@ Two scripts have bats-core suites, both run from the repo root:
 
 Before adding tests to other scripts, consider blast radius: scripts that could cause real damage (data loss, network changes, service disruption) are higher priority than easily-recovered ones.
 
+A test fails when the line it covers is removed, and does not stub the tool it claims to exercise.
+
 A session orchestrating this repo with homelab-manager's `orchestrate` skill uses these proof types and commands, not that skill's.
 
 - `bats`: a named test via `bats --tap`. A skip is not a pass. It fails with the change reverted. A must-not-change test passes on head and base.
-- `e2e`: the pve end-to-end check, real Proxmox packages in Debian.
-- `lab`: the sshl lab, sshl against real SSH hosts in Docker, plus one konsole step, screenshotted.
-- `ci`: a named job and step. It stands in for `e2e` or `lab` only if it installs the real package or starts real hosts.
+- `ci`: a named job and step.
 - `run`: a command and its output. A guard is shown failing on bad input, passing on good.
 
-A run that stubs `ssh`, `nmap`, `dpkg-query` or the package source is a `bats` result. Never build a stand-in harness or fake package. If the real thing is unreachable, the criterion is `not run`, naming what was blocked.
+A run that stubs `ssh`, `nmap` or `dpkg-query` is a `bats` result, never presented as the real thing.
 
 Run the pve bats suite as an unprivileged user: `setpriv --reuid 65534 --regid 65534 --clear-groups bats pve-zfs-large-block-patch/tests/`. Root ignores file modes. The clone must be readable, and `TMPDIR` writable, by uid 65534.
-
-A check takes its harness from the PR head, else main, else the branch carrying it, records the ref and commit, and never changes the harness to pass.
-
-One agent uses Docker at a time. Only the orchestrator starts it. An agent finding it stopped asks. No harness starts its own daemon.
