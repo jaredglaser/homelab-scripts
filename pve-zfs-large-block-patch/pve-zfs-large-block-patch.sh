@@ -66,9 +66,12 @@ require() {
 }
 
 # Sets code to the file without comments, and bare_sends to the lines of it that
-# hold a send call without -L.
+# hold a send call without -L. File descriptor 3 stays on the copy that was read,
+# because apt can replace the file before is_package_copy checksums it.
 read_file() {
-    code=$(sed -E 's/(^|[[:space:]])#.*//' "$FILE") &&
+    # sed exits 2 for a file it cannot open.
+    exec 3< "$FILE" || return 2
+    code=$(sed -E 's/(^|[[:space:]])#.*//' /dev/fd/3) &&
     bare_sends=$(printf '%s\n' "$code" |
                  sed -nE "h; s/$LARGE_BLOCK_SEND//g; /\['zfs', 'send'/{g;p}")
 }
@@ -82,7 +85,7 @@ is_package_copy() {
     want=$(dpkg-query --control-show "$PKG" md5sums 2>/dev/null \
            | awk -v p="$PKG_PATH" '$2 == p { print $1; exit }') || return 1
     [ -n "$want" ] || return 1
-    got=$(md5sum < "$FILE") || return 1
+    got=$(md5sum /dev/fd/3) || return 1
     [ "${got%% *}" = "$want" ]
 }
 

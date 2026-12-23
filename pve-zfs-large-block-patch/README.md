@@ -65,7 +65,7 @@ Run these on the Proxmox node, as root.
 
    - `OK - patch already present in ... (no changes needed)` if the file is already patched. Exits 0.
    - `APPLIED - patched ... to add -L flag. To undo, remove /etc/apt/apt.conf.d/99-pve-zfs-large-block-patch, then run apt-get install --reinstall libpve-storage-perl.` on first run. Exits 0.
-   - `NOTICE - Proxmox now sends -L ...`: Proxmox ships -L itself. The file matches the checksum the package shipped with, and every send call the script recognizes has the flag. It only recognizes calls written as `['zfs', 'send', ...`, so one written another way is not checked. Exits 0. Check replication, then open an issue so the script can be retired.
+   - `NOTICE - Proxmox now sends -L ...`: Proxmox ships -L itself. Exits 0. Check replication, then open an issue so the script can be retired.
    - `NOT INSTALLED - libpve-storage-perl is absent ...` if the package and the file are both missing. This node has no reason to run the patch, so the message lists the script and the hook file to remove. Exits 0.
    - `WARNING - libpve-storage-perl is <state> but ... is missing` if the package is present but the file is not. `<state>` is the dpkg state, so it reads `installed`, `half-installed`, `unpacked` and so on. Upstream may have moved the file, and replication of >128K recordsize datasets may be silently broken. Exits 1.
    - `WARNING - ... does not contain expected pattern` or `WARNING - ... has another send call without -L`: Upstream changed the send call, or added another one. The message says whether the known call was patched. Exits 1.

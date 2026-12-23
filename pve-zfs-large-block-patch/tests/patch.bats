@@ -96,6 +96,26 @@ load test_helper
     grep -q "^daemon.notice " "$FAKE_SYSLOG"
 }
 
+@test "apt putting the stock file in place before the checksum gives no NOTICE" {
+    seed u.pm
+    package_ships_current_file
+    seed u-patched.pm
+    mkdir "$PATCH_TMP/bin"
+    cat > "$PATCH_TMP/bin/dpkg-query" <<EOF
+#!/bin/bash
+if [ "\$1" = --control-show ]; then
+    cp "$FIXTURES/u.pm" "$FILE.dpkg-new"
+    mv "$FILE.dpkg-new" "$FILE"
+fi
+exec "$TEST_BIN/dpkg-query" "\$@"
+EOF
+    chmod +x "$PATCH_TMP/bin/dpkg-query"
+    PATH="$PATCH_TMP/bin:$PATH" run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"NOTICE"* ]]
+    diff "$FIXTURES/u.pm" "$FILE"
+}
+
 @test "with no md5sums list a file with -L falls back to OK" {
     seed u-patched.pm
     run "$SCRIPT"
