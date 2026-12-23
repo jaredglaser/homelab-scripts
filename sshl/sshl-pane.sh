@@ -126,12 +126,12 @@ wait_enter() {
 # ssh says, because that decides whether another try is allowed.
 run() {
     login=false screen=""
-    : > "$log"
+    { : > "$log"; } 2>/dev/null
     if $reached_before; then
         exec 7<> <(:)
         await env --default-signal=INT,QUIT "$@" 2> >(trap "" HUP INT QUIT; tee >(exec >&7; tail -c 9999; printf '\0') >&8)
         IFS= read -rd '' -t 1 -u 7 screen
-        $login || grep -av '^debug1: ' "$log"
+        $login || grep -asv '^debug1: ' "$log"
     else
         await env --default-signal=INT,QUIT "$@"
     fi
@@ -139,8 +139,9 @@ run() {
     # raw, on the alternate screen, reporting the mouse.
     stty sane
     printf '\033[?1049l\033[?1000;1002;1003;1006;2004;1l\033[?25h\033[0m\r'
-    # ssh's last line is "Connection to ... closed.", also when that was no loss.
-    [[ "$kind" != tmux && "$kind" != plain ]] || ! $login || (( rc == 255 )) || printf '\033[A\033[2K'
+    # After sshl's own script the last line is ssh's "Connection to ... closed.",
+    # also when that was no loss. After anything else it can hold output.
+    [[ "$kind $rc" != "tmux 4"[2-5] ]] || printf '\033[A\033[2K'
 }
 
 ended_text="The earlier shell on $name has ended, probably because the host restarted. This is a new one."
@@ -148,8 +149,10 @@ ended="" login=false login_at=0 reached=false known=false delay=5 state="" asked
 trap on_connected USR1
 trap : INT
 # shellcheck disable=SC2046  # one number per word
-trap 'kill $(jobs -p) 2>/dev/null; rm -f "$log"' EXIT
-log="$(mktemp)"
+trap 'kill $(jobs -p) 2>/dev/null' EXIT
+# A file without a name, so that nothing can delete it and a crash leaves nothing.
+file="$(mktemp "$STATE_DIR/ssh.XXXXXX" 2>/dev/null)" && exec 6<>"$file" && rm "$file"
+log="/proc/$$/fd/6"
 
 cmd="${host_right_cmd[$ip]:-$right_cmd}"
 [[ "$pane" != shell ]] || cmd="${host_left_cmd[$ip]:-$left_cmd}"
@@ -183,12 +186,15 @@ while :; do
         [[ -z "${host_left_cmd[$ip]:-$left_cmd}" ]] || known=true
     fi
     ! $login || ! kitten @ ls --match "$(host_match "$ip") and var:host_ran=1" >/dev/null 2>&1 || known=true
-    pane_state "$kind" "$rc" "$login" "$reached_before" "$known" "$screen" "$(<"$log")"
+    pane_state "$kind" "$rc" "$login" "$reached_before" "$known" "$screen" "$(cat "$log" 2>/dev/null)"
+    # Without ssh's own words, or with only some of them, a refusal cannot be told.
+    $login || ! $reached_before || [[ "$kind" == custom ]] ||
+        { [[ -s "$log" ]] && echo >> "$log"; } 2>/dev/null || state=unreachable
     # A host that is not known yet may have refused the command, or the connection
     # dropped before it ran. A second try tells, once per connection that lasted.
     ! $login || (( SECONDS - login_at < 60 )) || asked_again=false
     if [[ "$kind $rc $login $known $asked_again" =~ ^(tmux|command)" 255 true false false"$ ]]; then
-        state=again asked_again=true
+        state=again asked_again=true ended=""
     fi
     ! $restarting || state=again
 

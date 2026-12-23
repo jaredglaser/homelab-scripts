@@ -386,18 +386,65 @@ logins() { docker logs "$1" 2>&1 | grep -c '^Accepted'; }
     until_ok 5 shows shell "$IP_pve01" '~#'
     until_ok 10 shows command "$IP_pve01" 'Load average'
     refute is 'NO TMUX: closing or dropping ends this shell' title "$IP_pve01"
+    refute shows shell "$IP_pve01" 'The earlier shell'
 }
 
-@test "a device that runs only its right_cmd gets that pane back after a drop (AC7)" {
+@test "a device that runs only its right_cmd gets that pane back after every drop (AC7)" {
+    # A connection counts as one that lasted after a minute.
+    grep -q '< 60 ))' "$SSHL/sshl-pane.sh"
+    sed -i 's/< 60 ))/< 3 ))/' "$SSHL/sshl-pane.sh"
     host router 12
     on "$ID_router" sh -c "printf '#!/bin/sh\n[ \$# = 0 ] && exec sh\n[ \"\$2\" = htop ] && exec htop\nexit 1\n' > /bin/router; chmod +x /bin/router; echo /bin/router >> /etc/shells; usermod -s /bin/router root"
     open_sshl
     until_ok 15 is 'NO TMUX: closing or dropping ends this shell' title "$IP_router"
     until_ok 10 shows command "$IP_router" 'Load average'
-    first="$(on "$ID_router" pgrep -x htop)"
-    on "$ID_router" pkill -f '^sshd: root'
-    until_ok 10 eval 'on_quiet "$ID_router" pgrep -x htop && refute is "$first" on "$ID_router" pgrep -x htop'
+    for _ in 1 2; do
+        first="$(on "$ID_router" pgrep -x htop)"
+        sleep 4
+        on "$ID_router" pkill -f '^sshd: root'
+        until_ok 10 eval 'on_quiet "$ID_router" pgrep -x htop && refute is "$first" on "$ID_router" pgrep -x htop'
+    done
     until_ok 5 shows shell "$IP_router" 'It has no tmux, so that shell and anything running in it has ended.'
+}
+
+@test "when ssh's own words are missing, a refused login is not repeated (AC8)" {
+    host pve01 12
+    # -q takes them from the right pane. In the left pane its log goes nowhere.
+    echo 'right_cmd=ssh -q -t {user}@{ip} htop' >> "$SSHL_DIR_OVERRIDE/config"
+    grep -q '^log="/proc' "$SSHL/sshl-pane.sh"
+    sed -i 's|^log="/proc.*|[[ "$pane" != shell ]] \&\& log="/proc/$$/fd/6" \|\| log=/dev/null|' "$SSHL/sshl-pane.sh"
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    until_ok 10 shows command "$IP_pve01" 'Load average'
+    refuse_logins "$ID_pve01"
+    on "$ID_pve01" pkill -f '^sshd: root'
+    for pane in shell command; do until_ok 10 shows "$pane" "$IP_pve01" 'Could not connect to pve01.'; done
+    refute pgrep -f "ssh .*root@${IP_pve01//./[.]}"
+}
+
+@test "a pane reconnects without a file for ssh's words, and otherwise leaves none behind (AC7, AC23)" {
+    host pve01 12
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    [[ -z "$(find "$T/state" -name 'ssh.*')" ]]
+    k close-window --match "$(pane command "$IP_pve01")"
+    sed -i 's|/ssh.XXXXXX|/none/ssh.XXXXXX|' "$SSHL/sshl-pane.sh"
+    k launch --type=window --env "SSHL_HOST=$IP_pve01" "$SSHL/sshl-pane.sh" command "$IP_pve01"
+    until_ok 10 shows command "$IP_pve01" 'Load average'
+    on "$ID_pve01" pkill -f '^sshd: root'
+    until_ok 10 shows command "$IP_pve01" 'Could not connect to pve01. The reason is above. Press Enter to try again.'
+    k send-text --match "$(pane command "$IP_pve01")" '\n'
+    until_ok 10 shows command "$IP_pve01" 'Load average'
+}
+
+@test "the last output of a plain shell stays, also without a line break (w10)" {
+    host pve01 12 'rm /usr/bin/tmux'
+    open_sshl
+    until_ok 10 is 'NO TMUX: closing or dropping ends this shell' title "$IP_pve01"
+    until_ok 5 shows shell "$IP_pve01" '~#'
+    send "$IP_pve01" 'clear; exec printf "LINE1\\nKEEP""ME"\n'
+    until_ok 5 shows shell "$IP_pve01" 'You closed the shell on pve01.'
+    shows shell "$IP_pve01" KEEPME
 }
 
 @test "Ctrl+C, quick reconnects and typing do not end or reach a shell that is only out of reach (AC7, w10)" {
