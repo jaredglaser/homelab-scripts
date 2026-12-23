@@ -70,7 +70,7 @@ require() {
 # because apt can replace the file before is_package_copy checksums it.
 read_file() {
     # sed exits 2 for a file it cannot open.
-    exec 3< "$FILE" || return 2
+    command exec 3< "$FILE" || return 2
     code=$(sed -E 's/(^|[[:space:]])#.*//' /dev/fd/3) &&
     bare_sends=$(printf '%s\n' "$code" |
                  sed -nE "h; s/$LARGE_BLOCK_SEND//g; /\['zfs', 'send'/{g;p}")

@@ -232,6 +232,8 @@ EOF
     [ "$status" -eq 1 ]
     [[ "$output" == *"FAILED"* ]]
     [[ "$output" != *"Upstream code may have changed"* ]]
+    POSIXLY_CORRECT=1 run "$SCRIPT"
+    [[ "$output" == *"FAILED - cannot read $FILE"* ]]
 }
 
 @test "file missing with the package present warns and exits 1" {
