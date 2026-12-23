@@ -15,6 +15,8 @@
 # pve-zfs-L-patch. PVE_ZFS_PATCH_FILE_OVERRIDE exists for the test suite.
 
 set -u
+# In a UTF-8 locale, sed stops matching a comment at a byte that is not UTF-8.
+export LC_ALL=C
 
 FILE="${PVE_ZFS_PATCH_FILE_OVERRIDE:-/usr/share/perl5/PVE/Storage/ZFSPoolPlugin.pm}"
 # The path as the package's md5sums list names it, whatever FILE points at.
@@ -66,11 +68,9 @@ require() {
 # Sets code to the file without comments, and bare_sends to the lines of it that
 # hold a send call without -L.
 read_file() {
-    {
-        code=$(sed -E 's/(^|[[:space:]])#.*//' "$FILE") &&
-        bare_sends=$(printf '%s\n' "$code" |
-                     sed -nE "h; s/$LARGE_BLOCK_SEND//g; /\['zfs', 'send'/{g;p}")
-    } || fail "cannot read $FILE (sed exit $?). Check permissions and disk health."
+    code=$(sed -E 's/(^|[[:space:]])#.*//' "$FILE") &&
+    bare_sends=$(printf '%s\n' "$code" |
+                 sed -nE "h; s/$LARGE_BLOCK_SEND//g; /\['zfs', 'send'/{g;p}")
 }
 
 has_pattern() { [[ $code == *"$1"* ]]; }
@@ -152,7 +152,7 @@ fi
 ORIGINAL_PATTERN="my \$cmd = ['zfs', 'send', '$FLAGS']"
 TARGET_PATTERN="my \$cmd = ['zfs', 'send', '${FLAGS}L']"
 
-read_file
+read_file || fail "cannot read $FILE (sed exit $?). Check permissions and disk health."
 if ! has_pattern "$ORIGINAL_PATTERN"; then
     if [[ $code =~ $LARGE_BLOCK_SEND ]] && [ -z "$bare_sends" ] && is_package_copy; then
         notice "Proxmox now sends -L in the replication send call, so this patch changed nothing. Check that replication keeps large blocks, then open an issue at https://github.com/jaredglaser/homelab-scripts/issues so the script can be updated or retired."
@@ -170,13 +170,13 @@ if ! has_pattern "$ORIGINAL_PATTERN"; then
 fi
 
 # Apply the patch. sed -i replaces the path it is given. --follow-symlinks
-# resolves the symlink first. [^#]* keeps it out of comments.
+# resolves the symlink first. The part before the call matches what read_file
+# keeps, so comments are not patched.
 if ! sed -i --follow-symlinks \
-     ":a; s/^\([^#]*my [$]cmd = \['zfs', 'send', '$FLAGS\)'\]/\1L']/; ta" "$FILE"; then
+     ":a; s/^\(\([^#]\|[^#[:space:]]#\)*my [$]cmd = \['zfs', 'send', '$FLAGS\)'\]/\1L']/; ta" "$FILE"; then
     fail "cannot write $FILE, so nothing was changed. Check that the disk is not full or read-only, then run this script again."
 fi
-read_file
-if has_pattern "$ORIGINAL_PATTERN" || ! has_pattern "$TARGET_PATTERN"; then
+if ! read_file || has_pattern "$ORIGINAL_PATTERN" || ! has_pattern "$TARGET_PATTERN"; then
     fail "$FILE is not correctly patched. To restore it, $UNDO and review manually."
 fi
 

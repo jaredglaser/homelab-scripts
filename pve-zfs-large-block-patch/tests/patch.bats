@@ -172,6 +172,23 @@ load test_helper
     [[ "$output" == *"FAILED - $FILE is not correctly patched. To restore it, remove /etc/apt/apt.conf.d/99-pve-zfs-large-block-patch, then run apt-get install --reinstall libpve-storage-perl and review manually."* ]]
 }
 
+@test "a file that cannot be read back after patching gives the FAILED line with the restore step" {
+    seed u.pm
+    stub_sed -i "$(command -v sed) \"\$@\" && chmod 000 \"\${@: -1}\""
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED - $FILE is not correctly patched. To restore it, remove /etc/apt/apt.conf.d/99-pve-zfs-large-block-patch, then run apt-get install --reinstall libpve-storage-perl and review manually."* ]]
+    [[ "$output" != *"FAILED - cannot read"* ]]
+}
+
+@test "a failed check for other send calls after patching gives the FAILED line with the restore step" {
+    seed u.pm
+    stub_sed -nE "grep -q RpvUL '$FILE' && exit 4; $(command -v sed) \"\$@\""
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED - $FILE is not correctly patched. To restore it, remove "* ]]
+}
+
 @test "a failed check for other send calls is a FAILED, not an OK" {
     seed u-patched.pm
     stub_sed -nE 'exit 4'
@@ -324,6 +341,7 @@ load test_helper
         "my \$cmd = ['zfs', 'send', '-RpvU', (\$o ? '-L' : ())];" \
         "my \$cmd = ['zfs', 'send', '-RpvU', \$o ? '-L' : '-v'];" \
         "my \$cmd = ['zfs', 'send', '-RpvU', \$o ? '-v' : '-L'];" \
+        "my \$cmd = ['zfs', 'send', '-RpvU', '-L' x !!\$o];" \
         "my \$cmd = ['zfs', 'send', '-Rpvw', '-oLABEL'];"; do
         printf '%s\n' "$line" > "$FILE"
         package_ships_current_file
@@ -350,6 +368,32 @@ load test_helper
     run "$SCRIPT"
     [ "$status" -eq 1 ]
     [[ "$output" == *"WARNING - $FILE has another send call without -L: $line"* ]]
+}
+
+@test "the WARNING prints only the first bare send call" {
+    printf "my \$cmd = ['zfs', 'send', '-RpvUL'];\nmy \$b = ['zfs', 'send', '-Rpvw'];\nmy \$c = ['zfs', 'send', '-Rpve'];\n" > "$FILE"
+    run "$SCRIPT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"has another send call without -L: my \$b = "* ]]
+    [[ "$output" != *"my \$c = "* ]]
+}
+
+@test "a # with no space before it does not start a comment" {
+    local prefix
+    for prefix in 'my $n = $#list; ' 'foo();# '; do
+        printf "%smy \$cmd = ['zfs', 'send', '-RpvU'];\nmy \$cmd = ['zfs', 'send', '-RpvUL'];\n" "$prefix" > "$FILE"
+        run "$SCRIPT"
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"APPLIED"* ]]
+        [ "$(grep -cF -- "'-RpvUL']" "$FILE")" -eq 2 ]
+    done
+}
+
+@test "a comment with a byte that is not UTF-8 is still a comment" {
+    printf "# caf\xe9 my \$cmd = ['zfs', 'send', '-RpvU'];\nmy \$cmd = ['zfs', 'send', '-RpvUL'];\n" > "$FILE"
+    LC_ALL=C.UTF-8 run "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"OK - patch already present"* ]]
 }
 
 @test "a trailing comment with -L does not make a split send call count" {
