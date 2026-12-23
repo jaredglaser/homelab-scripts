@@ -8,6 +8,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/sshl-lib.sh"
 # the lock held: kitty needs it to save the tab order.
 [[ "$1" == first ]] || trap '(( $? == 0 )) || { unlock_hosts; read -rsp "Press Enter to close."; }' EXIT
 
+# A second click or key press brings up the list that is already open.
+if [[ "$1" != first ]] && exec 5>"$STATE_DIR/$1.lock" && ! flock -n 5; then
+    kitten @ focus-tab --match "cmdline:sshl-hosts.sh and cmdline:^$1\$ and not window_id:$KITTY_WINDOW_ID" 2>/dev/null
+    exit 0
+fi
+
 load_config
 read_hosts
 require fzf
@@ -20,9 +26,10 @@ choose() {
     for (( i = 1; i <= $1; i++ )); do ticks+="pos($i)+select+"; done
     # fzf gives the highlighted line when nothing is ticked. A search that
     # matches nothing hides every line, and then it gives only the ticked ones.
-    out="$(fzf --multi --reverse --no-sort --delimiter='\t' --with-nth=2 \
+    # Keys typed ahead must not filter the list before every tick is set.
+    out="$(fzf --disabled --multi --reverse --no-sort --delimiter='\t' --with-nth=2 \
         --header="$(fold -s -w "$(( $(tput cols) - 4 ))" <<< "$2")" \
-        --bind="start:unbind(zero),load:${ticks}first" \
+        --bind="start:unbind(zero),load:${ticks}first+enable-search" \
         --bind='enter:rebind(zero)+change-query(no/such/host)' --bind='zero:accept' \
         --bind='double-click:ignore' <<< "${rows%$'\n'}")"
     rc=$?

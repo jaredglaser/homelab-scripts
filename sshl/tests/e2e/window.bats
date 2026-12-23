@@ -14,6 +14,7 @@ cached() { cut -f1 "$SSHL_DIR_OVERRIDE/ips.cache" | tr '\n' ' '; }
 ignored() { cut -f1 "$SSHL_DIR_OVERRIDE/ignored.cache" | tr '\n' ' '; }
 TICK='Ticked hosts get a tab. Tab or right-click ticks a host, Enter applies, Esc cancels.'
 
+tabs_line() { tabs | grep -v sshl-strip | tr '\n' ' ' | sed 's/ $//'; }
 windows() { k ls | grep -c '"cmdline"'; }
 
 @test "each entry of the strip runs its action and gives the keyboard back (AC14, w12)" {
@@ -174,6 +175,22 @@ E
     refute grep -qE 'hacked|/note' <(k ls | grep -E '"title"|note')
 }
 
+@test "the editor of the PC stays closed to a host even if kitty renames its handler (AC15)" {
+    printf '#!/bin/sh\ntouch %s/edited\nsleep 60\n' "$T" > "$T/ed"
+    chmod +x "$T/ed"
+    export EDITOR="$T/ed" VISUAL="$T/ed"
+    sed -i '/^Window.handle_remote_edit/d' "$SSHL/kitty/watcher.py"
+    host pve01 13 'rm /usr/bin/tmux'
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    docker cp -q "$(readlink -f "$(command -v kitten)")" "$ID_pve01:/usr/bin/kitten"
+    on_host "$ID_pve01" <<< 'echo x > /note; timeout --foreground 3 kitten edit-in-kitty --type=tab /note; clear; echo all-read'
+    send "$IP_pve01" 'sh /x\n'
+    until_ok 15 shows shell "$IP_pve01" all-read
+    until_ok 5 is 'pve01' tabs_line
+    refute test -e "$T/edited"
+}
+
 @test "your own kitty is not affected (AC16)" {
     host pve01 13
     mkdir -p "$HOME/.config/kitty"
@@ -312,4 +329,48 @@ E
     run timeout 20 "$SSHL/sshl"
     [[ "$status" -eq 1 && "$output" == "Error: kitty stopped with status 1. Its output is in $XDG_STATE_HOME/sshl/kitty.log." ]] || { echo "$output"; false; }
     grep -q 'Invalid listen_on' "$XDG_STATE_HOME/sshl/kitty.log"
+}
+
+@test "the strip fills its line again after the window was narrow (AC14, w12)" {
+    host pve01 13
+    open_sshl
+    strip() { k get-text --match cmdline:sshl-strip.sh | tr -s '\n' ' '; }
+    until_ok 5 eval 'strip | grep -q "R reconnect"'
+    xdotool windowsize "$WIN" $(( CELL_W * 25 )) $(( CELL_H * 45 ))
+    until_ok 5 eval 'strip | grep -q "K all" && refute eval "strip | grep -q reconnect"'
+    xdotool windowsize "$WIN" $(( CELL_W * 160 )) $(( CELL_H * 45 ))
+    until_ok 5 eval 'strip | grep -q "R reconnect"'
+}
+
+@test "typing before the list is complete leaves every host ticked (AC21)" {
+    for name in pve01 web02 web03; do host "$name" 13; done
+    mkdir "$T/bin"
+    printf '#!/bin/bash\n{ sleep 2; cat; } | "%s" "$@"\n' "$(command -v fzf)" > "$T/bin/fzf"
+    chmod +x "$T/bin/fzf"
+    PATH="$T/bin:$PATH"
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    cut -f1 "$SSHL_DIR_OVERRIDE/ips.cache" > "$T/found"
+    key ctrl+shift+s
+    until_ok 5 list_shows 'Esc cancels.'
+    type_text pve
+    until_ok 5 list_shows '1/3 (3)'
+    key Return
+    until_ok 5 no_list
+    [[ "$(cached)" == "$IP_pve01 $IP_web02 $IP_web03 " && ! -s "$SSHL_DIR_OVERRIDE/ignored.cache" ]]
+}
+
+@test "several clicks on the strip open one scan, and leave the strip clean (AC14)" {
+    host pve01 13
+    printf '#!/bin/bash\nsleep 2\n' > "$T/nmap"
+    chmod +x "$T/nmap"
+    PATH="$T:$PATH"
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    for _ in 1 2 3 4; do click 45 44; done
+    until_ok 5 list_shows 'Scanning'
+    sleep 1
+    is 1 eval 'k ls --match cmdline:sshl-hosts.sh | grep -c "\"is_self\""'
+    is 'Ctrl+Shift+  K all keys  J jump to host  S scan for hosts  I ignored hosts  R reconnect' \
+        k get-text --match cmdline:sshl-strip.sh
 }

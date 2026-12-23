@@ -142,6 +142,18 @@ M
     [[ "$(for_any_shell "$script")" != *$'\n'* && "$(for_any_shell "$script")" != *'!'* ]]
 }
 
+@test "a second list brings up the open one instead" {
+    echo 192.0.2.1 > "$CACHE"
+    stub nmap 'touch "$T/scanning"; sleep 1'
+    stub kitten ':'
+    "$SRC/sshl-hosts.sh" scan &
+    until [[ -e "$T/scanning" ]]; do sleep 0.02; done
+    "$SRC/sshl-hosts.sh" scan
+    grep -q '^@ focus-tab' "$T/kitten.log"
+    [[ "$(wc -l < "$T/nmap.log")" == 1 ]]
+    wait
+}
+
 @test "Ctrl+Shift+R asks for one new connection, not for a loop" {
     stub ssh '[[ "$(wc -l < "$T/ssh.log")" != 1 ]] || sleep 5; exit 255'
     # Its terminal and its process group are its own, as in kitty.
@@ -404,6 +416,16 @@ on_terminal() { run timeout 5 script -qec "'$SRC/$1' ${*:2}" /dev/null </dev/nul
     stub ssh 'echo SSHL_UPDATES=1'
     "$SRC/sshl-updates.sh" root@192.0.2.1 web
     tail -n 1 "$T/kitten.log" | grep -q 'web · 1 update$'
+}
+
+@test "one updates check at a time runs for a host, however often the pane reconnects" {
+    stub ssh 'for _ in {1..50}; do [[ -e "$T/go" ]] || sleep 0.1; done; echo SSHL_UPDATES=7'
+    "$SRC/sshl-updates.sh" root@192.0.2.1 web 3>&- &
+    until [[ -e "$T/ssh.log" ]]; do sleep 0.02; done
+    timeout 5 "$SRC/sshl-updates.sh" root@192.0.2.1 web
+    touch "$T/go"
+    wait
+    [[ "$(grep -c '^-n' "$T/ssh.log")" == 1 && "$(cat "$T/state/sshl/updates/192.0.2.1")" == 7 ]]
 }
 
 @test "the updates count is the number of packages that apt lists" {

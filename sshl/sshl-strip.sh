@@ -16,7 +16,7 @@ click() {
     for entry in "${entries[@]}"; do
         if (( $1 > left && $1 <= left + ${#entry} )); then
             action="${entry#* }"
-            kitten @ action "${action// /_}" >/dev/null
+            kitten @ action "${action// /_}" >/dev/null 2>&1
             return
         fi
         (( left += ${#entry} + 2 ))
@@ -24,11 +24,16 @@ click() {
 }
 
 stty -echo -icanon
-trap draw WINCH
-draw
-# A press of the left button arrives as ESC [ < 0 ; column ; row M, and letting
-# go of it as the same with a small m.
-while :; do
-    read -rs -dM event
-    [[ ! "${event##*'['}" =~ ^'<0;'([0-9]+) ]] || click "${BASH_REMATCH[1]}"
+# kitty reports the size at once and after every change, as ESC [ 48 ; ... t.
+# A press of the left button arrives as ESC [ < 0 ; column ; row M.
+printf '\033[?2048h'
+event=""
+while read -rsN1 char; do
+    event+="$char"
+    [[ "$char" == [a-zA-Z] ]] || continue
+    case "$event" in
+        *'[48;'*t) draw ;;
+        *'[<0;'*M) event="${event##*'<0;'}"; click "${event%%;*}" ;;
+    esac
+    event=""
 done

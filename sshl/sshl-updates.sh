@@ -19,6 +19,9 @@ show() {
 
 show "$@"
 [[ -z "$(find "$file" -mmin -1440 2>/dev/null)" ]] || exit 0
+# After a quick reconnect the check of the pane's last login can still be busy.
+exec 5<>"$file.lock"
+flock -n 5 || exit 0
 
 # apt lists only what its last refresh saw, so that runs first where it can.
 # The marker keeps a login banner from being read as the count.
