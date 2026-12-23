@@ -25,12 +25,18 @@ for_any_shell() {
 # an earlier one did, and the shell has not ended on purpose since. known: this
 # host runs commands, which not every router does. "closed" needs an answer from
 # the host and a refusal needs ssh's own words. The rest is a lost connection.
+# A host that closes the connection during the login has refused it, for example
+# for an expired account. Not before it has said who it is, nor while it boots.
 pane_state() {
+    local said="${6//$'\r'/}"
+    local refused=$'(^|\n)Connection closed by |Permission denied \\(|authentication failures|verification failed'
+    local network='ssh: connect to host|stdio forwarding failed|Unprivileged users are not permitted to log in'
+    said="${said//kex_exchange_identification: Connection closed by remote host$'\n'Connection closed by/}"
     case "$1 $2 $3" in
         custom*)      state=ended ;;
         *" false")
             state=unreachable
-            ! $4 || [[ "$6" =~ [Dd]enied|[Aa]uthentication|'verification failed'|'Not allowed' ]] || state=lost ;;
+            if $4 && [[ "$said" =~ $network || ! "$said" =~ $refused ]]; then state=lost; fi ;;
         "tmux 42 "*)  state=no_tmux ;;
         "tmux 43 "*)  state=tmux_failed ;;
         "tmux 44 "*)  state=closed ;;

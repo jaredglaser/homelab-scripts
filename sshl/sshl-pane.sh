@@ -36,12 +36,14 @@ fill() {
 ssh_opts=(-o LogLevel=ERROR -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3
           -o ControlPath=none -o RemoteCommand=none -o PermitLocalCommand=yes -o "LocalCommand=kill -USR1 $$")
 
-# Runs on the host. $1 is a line to print first in a new tmux session.
+# Runs on the host. $1 is a line to print first in a new tmux session. It starts
+# with a sign to kitty that it runs at all, which a router never gives.
 # TERM is xterm-256color (kitty.conf), and every option here exists in tmux 3.1.
 # Its answers: 42 no tmux, 43 tmux did not start, 44 the shell ended by itself,
 # 45 the session is gone for another reason. 44 comes from inside the session,
 # after the shell, because tmux also ends when the host goes down.
 remote='
+printf "\033]1337;SetUserVar=host_ran=MQ==\007"
 t() { $limit tmux -u -L sshl "$@"; }
 command -v tmux >/dev/null || exit 42
 # A tmux server that hangs would hang the pane too. The second try is for the message.
@@ -52,7 +54,7 @@ case $? in
 0) ;;
 124) limit="timeout -v --foreground 1"; t has-session; exit 43 ;;
 *) t -f /dev/null start-server \; source-file - \; new-session -d -s main \
-    sh -c "[ -z \"\$1\" ] || echo \"\$1\"
+    sh -c "trap : INT QUIT; [ -z \"\$1\" ] || echo \"\$1\"
         env -u TMUX -u TMUX_PANE \"\${SHELL:-/bin/sh}\" -l
         [ -n \"\$(tmux list-clients)\" ] || sleep 1
         tmux detach-client -s main -E \"exit 44\"" sh "$1" <<EOF || exit 43
@@ -103,7 +105,7 @@ on_connected() {
 # foreground command ends, and wait can lose the status, or hang, when a signal
 # comes just as the command ends. So this reads the status from a pipe, which
 # also ends when a hangup takes the command.
-exec 7<> <(:) 8>&1
+exec 8>&1
 await() {
     exec 9< <(trap "" INT QUIT; "$@" >&8; echo $?)
     while read -ru 9 rc; (( $? > 128 )); do :; done
@@ -117,18 +119,21 @@ wait_enter() {
     (( rc != 1 )) || exit   # 1 is a closed window, more than 128 a timeout
 }
 
-# Runs ssh, or the pane's own command. On an automatic retry it collects what
-# ssh says, because that decides whether another try is allowed.
+# Runs ssh, or the pane's own command. On an automatic retry it keeps a copy of
+# what ssh says, because that decides whether another try is allowed.
 run() {
-    local stderr=2 line
     login=false errors=""
-    ! $reached_before || stderr=7
-    await env --default-signal=INT,QUIT "$@" 2>&"$stderr"
-    while read -t 0 -u 7 && read -rt 1 -u 7 line; do errors+="$line"$'\n'; done
+    if $reached_before; then
+        exec 7<> <(:)
+        await env --default-signal=INT,QUIT "$@" 2> >(trap "" HUP INT QUIT; tee >(exec >&7; tail -c 9999; printf '\0') >&8)
+        IFS= read -rd '' -t 1 -u 7 errors
+    else
+        await env --default-signal=INT,QUIT "$@"
+    fi
     # A dropped connection leaves the terminal as the remote program set it:
     # raw, on the alternate screen, reporting the mouse.
     stty sane
-    printf '\033[?1049l\033[?1000;1002;1003;1006;2004;1l\033[?25h\033[0m\r%s' "$errors"
+    printf '\033[?1049l\033[?1000;1002;1003;1006;2004;1l\033[?25h\033[0m\r'
 }
 
 ended_text="The earlier shell on $name has ended, probably because the host restarted. This is a new one."
@@ -152,6 +157,8 @@ fi
 
 while :; do
     restarting=false reached_before=$reached opts=("${ssh_opts[@]}")
+    # At its usual level ssh says nothing about an account that has expired.
+    ! $reached || opts=(-o LogLevel=INFO "${opts[@]}")
     # What was typed while the connection was gone must not run in the shell.
     # ssh reads the terminal only after this command, and takes the first one given.
     [[ "$state" != lost* && "$state" != again ]] ||
@@ -164,8 +171,10 @@ while :; do
     esac
     if $login && (( SECONDS - login_at >= 2 )); then
         delay=5
-        [[ "$kind" == plain ]] || known=true
+        # With a left_cmd of your own, no script of sshl runs on the host to tell.
+        [[ -z "${host_left_cmd[$ip]:-$left_cmd}" ]] || known=true
     fi
+    ! $login || ! kitten @ ls --match "$(host_match "$ip") and var:host_ran=1" >/dev/null 2>&1 || known=true
     pane_state "$kind" "$rc" "$login" "$reached_before" "$known" "$errors"
     ! $restarting || state=again
 

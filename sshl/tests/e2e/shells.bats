@@ -12,10 +12,6 @@ ask_to_close() {
 
 nothing_left() { refute pgrep -f "$T/state/sshl|sshl-(pane|strip|updates|hosts).sh .*(${IP_pve01//./[.]})|root@${IP_pve01//./[.]}"; }
 
-# A connection that ends within 2 seconds of a pane's first login could also be
-# a router that runs no commands, and is treated as one.
-first_login_over() { sleep 3; }
-
 @test "closing the window or a crash of kitty leaves the job running and nothing on the PC (AC1, AC2, AC23)" {
     host pve01 12
     open_sshl
@@ -88,7 +84,6 @@ first_login_over() { sleep 3; }
     host pve01 12
     open_sshl
     until_ok 10 shows shell "$IP_pve01" '~#'
-    first_login_over
     docker kill "$ID_pve01"
     until_ok 5 shows shell "$IP_pve01" 'Lost the connection to pve01. Trying again in 5 seconds. Press Enter to try now.'
     until_ok 5 is 'pve01 (lost)' tab_title "$IP_pve01"
@@ -128,7 +123,6 @@ refuse_logins() {
     until_ok 10 shows shell "$IP_pve02" 'Permission denied (publickey). Could not connect to pve02. The reason is above. Press Enter to try again.'
 
     # The same after the host was reached: the connection drops, and the key is gone.
-    first_login_over
     refuse_logins "$ID_pve01"
     on "$ID_pve01" pkill -f '^sshd: root'
     until_ok 20 shows shell "$IP_pve01" 'Permission denied (publickey). Could not connect to pve01. The reason is above. Press Enter to try again.'
@@ -182,7 +176,6 @@ logins() { docker logs "$1" 2>&1 | grep -c '^Accepted'; }
     is '' on "$ID_pve01" tmux -L sshl show-environment -t main -g TMUX 2>/dev/null
 
     # The line that says the earlier shell ended goes through their quoting too.
-    first_login_over
     docker kill "$ID_pve02"
     until_ok 5 is 'pve02 (lost)' tab_title "$IP_pve02"
     docker start "$ID_pve02"
@@ -266,7 +259,6 @@ logins() { docker logs "$1" 2>&1 | grep -c '^Accepted'; }
     sed -i "\\|$IP_jump|d" "$SSHL_DIR_OVERRIDE/ips.cache"
     open_sshl
     until_ok 15 shows shell "$IP_pve01" '~#'
-    first_login_over
     refuse_logins "$ID_jump"
     # sshd closes such a connection without a word about the reason.
     on "$ID_jump" sh -c 'echo "MaxAuthTries 0" >> /etc/ssh/sshd_config.d/x.conf; kill -HUP 1; pkill -f "^sshd: root"'
@@ -300,7 +292,13 @@ logins() { docker logs "$1" 2>&1 | grep -c '^Accepted'; }
     open_sshl
     until_ok 10 shows shell "$IP_pve01" '~#'
     until_ok 10 on_quiet "$ID_pve01" tmux -L sshl list-clients -t main
-    first_login_over
+    # The session goes first, and then the server while a client is attached.
+    on "$ID_pve01" tmux -L sshl kill-session -t main
+    until_ok 5 shows shell "$IP_pve01" 'Lost the connection to pve01.'
+    key Return
+    until_ok 10 on_quiet "$ID_pve01" tmux -L sshl list-clients -t main
+    send "$IP_pve01" 'clear\n'
+    until_ok 5 refute shows shell "$IP_pve01" 'Lost the connection'
     on "$ID_pve01" pkill -TERM -x 'tmux: server'
     docker stop -t 1 "$ID_pve01"
     until_ok 5 shows shell "$IP_pve01" 'Lost the connection to pve01.'
@@ -319,7 +317,6 @@ logins() { docker logs "$1" 2>&1 | grep -c '^Accepted'; }
     printf 'Match host %s\n  HostName 127.0.0.1\n  Port %s\n' "$IP_pve01" "$(cat "$T/port")" >> "$T/ssh_config"
     open_sshl
     until_ok 10 shows shell "$IP_pve01" '~#'
-    first_login_over
     touch "$T/cut"
     until_ok 5 is 'pve01 (lost)' tab_title "$IP_pve01"
     until_ok 10 shows shell "$IP_pve01" 'Trying again in 10 seconds.'
@@ -343,12 +340,14 @@ logins() { docker logs "$1" 2>&1 | grep -c '^Accepted'; }
     key ctrl+c
     until_ok 5 is 'pve01 (lost)' tab_title "$IP_pve01"
     until_ok 5 shows shell "$IP_pve01" 'Lost the connection to pve01. Trying again in'
+    # Typed while ssh waits for the host, so it is still there after the login.
+    key Return
+    until_ok 5 pgrep -f "^/usr/bin/ssh .* -t root@$IP_pve01"
     type_text 'touch /typed'
     key Return
-    type_text 'touch /typed'
-    key ctrl+d
     docker unpause "$ID_pve01"
     until_ok 60 is pve01 tab_title "$IP_pve01"
+    until_ok 5 shows shell "$IP_pve01" '~#'
     type_text 'echo $((40+2))-back'
     key Return
     until_ok 5 shows shell "$IP_pve01" '42-back'
@@ -374,4 +373,82 @@ logins() { docker logs "$1" 2>&1 | grep -c '^Accepted'; }
     open_sshl
     until_ok 10 on_quiet "$ID_pve01" tmux -L sshl has-session -t main
     refute shows shell "$IP_pve01" 'tmux is not installed'
+}
+
+@test "an account that expires is a refused login, also behind a jump host (AC8, w9)" {
+    host jump 12
+    host pve01 12
+    host pve02 12
+    printf 'Match host %s\n  ProxyJump root@%s\n' "$IP_pve02" "$IP_jump" >> "$T/ssh_config"
+    sed -i "\\|$IP_jump|d" "$SSHL_DIR_OVERRIDE/ips.cache"
+    open_sshl
+    for ip in "$IP_pve01" "$IP_pve02"; do until_ok 15 shows shell "$ip" '~#'; done
+    for id in "$ID_pve01" "$ID_pve02"; do on "$id" sh -c 'usermod -e 1 root; pkill -f "^sshd: root"'; done
+    for ip in "$IP_pve01" "$IP_pve02"; do
+        until_ok 20 shows shell "$ip" 'Your account has expired; please contact your system administrator.'
+        until_ok 5 shows shell "$ip" 'The reason is above. Press Enter to try again.'
+        until_ok 20 shows command "$ip" 'The reason is above. Press Enter to try again.'
+    done
+    tries() { docker logs "$ID_pve01" 2>&1 | wc -l; }
+    seen="$(tries)"
+    # Longer than the first wait before a retry.
+    refute until_ok 8 eval '(( $(tries) > seen ))'
+}
+
+@test "a host that boots and lets only root in yet is tried again, whatever its banner says (AC6, AC7)" {
+    host pve01 12 'useradd -m -s /bin/bash joe'
+    on "$ID_pve01" sh -c 'cp -r /root/.ssh /home/joe; chown -R joe /home/joe/.ssh
+        echo "Access is denied to strangers. Authentication is logged." > /etc/banner
+        echo "Banner /etc/banner" > /etc/ssh/sshd_config.d/b.conf; kill -HUP 1'
+    echo "host.$IP_pve01.user=joe" >> "$SSHL_DIR_OVERRIDE/config"
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" 'joe@pve01'
+    on "$ID_pve01" sh -c 'echo "System is booting up. Unprivileged users are not permitted to log in yet. Please come back later. For technical details, see pam_nologin(8)." > /run/nologin; pkill -f "^sshd: joe"'
+    until_ok 20 shows shell "$IP_pve01" 'Unprivileged users are not permitted to log in yet.'
+    until_ok 5 shows shell "$IP_pve01" 'Trying again in 10 seconds.'
+    on "$ID_pve01" mv /run/nologin /run/was-nologin
+    until_ok 30 is pve01 tab_title "$IP_pve01"
+    until_ok 30 shows command "$IP_pve01" 'Load average'
+}
+
+@test "a router that takes its time to refuse a command gives a plain shell, not a loop of logins (AC3, w3)" {
+    for n in 1 255; do
+        host "router-$n" 12
+        id="ID_router_$n"
+        on "${!id}" sh -c "printf '#!/bin/sh\n[ \$# = 0 ] || { sleep 2.5; exit $n; }\nexec sh\n' > /bin/router; chmod +x /bin/router; echo /bin/router >> /etc/shells; usermod -s /bin/router root"
+    done
+    open_sshl
+    for ip in "$IP_router_1" "$IP_router_255"; do
+        until_ok 15 is 'NO TMUX: closing or dropping ends this shell' title "$ip"
+        until_ok 5 shows shell "$ip" '# '
+        until_ok 5 shows command "$ip" 'has ended. Press Enter to run it again.'
+        refute shows shell "$ip" 'Lost the connection'
+    done
+    seen="$(logins "$ID_router_255")"
+    refute until_ok 8 eval '(( $(logins "$ID_router_255") > seen ))'
+}
+
+@test "Ctrl+C in a program that took the place of the shell ends that shell (w8, w10)" {
+    host pve01 12
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    send "$IP_pve01" 'exec sleep 4444\n'
+    until_ok 5 on_quiet "$ID_pve01" pgrep -f '^sleep 4444'
+    key ctrl+c
+    until_ok 5 shows shell "$IP_pve01" 'You closed the shell on pve01. Press Enter to open a new one.'
+    key Return
+    until_ok 5 shows shell "$IP_pve01" '~#'
+    refute shows shell "$IP_pve01" 'The earlier shell'
+}
+
+@test "what a command prints as an error shows at once, also after a reconnect" {
+    host pve01 12
+    echo "host.$IP_pve01.right_cmd=ssh {user}@{ip} 'seq 20000 >&2; echo run-\$\$ >&2; sleep 5555'" >> "$SSHL_DIR_OVERRIDE/config"
+    open_sshl
+    until_ok 10 shows command "$IP_pve01" 'run-'
+    first="$(text command "$IP_pve01" | grep -o 'run-[0-9]*')"
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    on "$ID_pve01" pkill -f '^sshd: root'
+    until_ok 15 eval 'text command "$IP_pve01" | grep -v "$first" | grep -q "run-[0-9]"'
+    on_quiet "$ID_pve01" pgrep -f 'sleep 5555'
 }

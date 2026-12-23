@@ -120,7 +120,9 @@ config_fails_with() {
 root@192.0.2.1: Permission denied (publickey).
 Received disconnect from 192.0.2.1 port 22:2: Too many authentication failures
 Host key verification failed.
-Not allowed at this time
+Your account has expired; please contact your system administrator.|Connection closed by 192.0.2.1 port 22
+Your account has expired; please contact your system administrator.|Connection closed by UNKNOWN port 65535
+Connection closed by 192.0.2.1 port 22|kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
 root@192.0.2.7: Permission denied (publickey).|kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
 M
     while IFS= read -r line; do
@@ -129,7 +131,10 @@ M
     done <<'M'
 ssh: connect to host 192.0.2.1 port 22: No route to host
 Connection timed out during banner exchange
-kex_exchange_identification: Connection closed by remote host
+kex_exchange_identification: Connection closed by remote host|Connection closed by 192.0.2.1 port 22
+Unauthorized access is denied. Authentication is logged.|Connection to 192.0.2.1 closed by remote host.
+System is booting up. Unprivileged users are not permitted to log in yet. Please come back later.|Connection closed by 192.0.2.1 port 22
+ssh: connect to host 192.0.2.7 port 22: Connection refused|Connection closed by UNKNOWN port 65535
 channel 0: open failed: connect failed: No route to host|stdio forwarding failed|Connection closed by UNKNOWN port 65535
 
 M
