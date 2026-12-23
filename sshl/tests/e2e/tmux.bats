@@ -3,7 +3,7 @@
 
 load helper
 setup() { start_desktop; }
-teardown() { stop_desktop; }
+teardown() { [[ -z "${kitty:-}" ]] || kill -CONT "$kitty"; stop_desktop; }
 
 numbers_on_screen() { text shell "$IP_pve01" | grep -oE '^[0-9]+( |$)' | tr -d ' '; }
 
@@ -82,3 +82,21 @@ steady() {
 @test "Debian 11: scrolling, copying and your own tmux (AC9, AC10, AC11, AC20)" { check_tmux 11; }
 @test "Debian 12: scrolling, copying and your own tmux (AC9, AC10, AC11, AC20)" { check_tmux 12; }
 @test "Debian 13: scrolling, copying and your own tmux (AC9, AC10, AC11, AC20)" { check_tmux 13; }
+
+@test "an answer from kitty that comes late is not typed into the shell (AC20)" {
+    host pve01 11
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    on "$ID_pve01" pkill -f '^sshd: root'
+    until_ok 5 shows shell "$IP_pve01" 'Trying again in'
+    # A kitty that stands still while tmux attaches, as on a PC under load.
+    kitty="$(pgrep -f -- "^kitty --listen-on unix:$T/state")"
+    kill -STOP "$kitty"
+    until_ok 15 eval '[[ -n "$(on "$ID_pve01" tmux -L sshl list-clients)" ]]'
+    sleep 1.5
+    kill -CONT "$kitty"
+    until_ok 5 is pve01 tab_title "$IP_pve01"
+    type_text 'echo $((40+2))-back'
+    key Return
+    until_ok 5 shows shell "$IP_pve01" '~# echo $((40+2))-back 42-back'
+}

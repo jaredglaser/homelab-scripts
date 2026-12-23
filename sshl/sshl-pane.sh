@@ -39,6 +39,8 @@ ssh_opts=(-o LogLevel=ERROR -o ConnectTimeout=10 -o ServerAliveInterval=10 -o Se
 # Runs on the host. $1 is a line to print first in a new tmux session. It starts
 # with a sign to kitty that it runs at all, which a router never gives.
 # TERM is xterm-256color (kitty.conf), and every option here exists in tmux 3.1.
+# Without XT@ that one asks kitty what it is, and types an answer that takes
+# longer than a second into the shell.
 # Its answers: 42 no tmux, 43 tmux did not start, 44 the shell ended by itself,
 # 45 the session is gone for another reason. 44 comes from inside the session,
 # after the shell, because tmux also ends when the host goes down.
@@ -66,6 +68,7 @@ set -g set-clipboard on
 set -g mode-keys emacs
 set -g default-terminal screen-256color
 set -s escape-time 10
+set -ga terminal-overrides ,xterm*:XT@
 unbind -n MouseDown3Pane
 unbind -n M-MouseDown3Pane
 unbind -a -T copy-mode
