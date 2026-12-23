@@ -172,6 +172,17 @@ M
     [[ "$(for_any_shell "$script")" != *$'\n'* && "$(for_any_shell "$script")" != *'!'* ]]
 }
 
+@test "a second sshl also hides and shows the window on Wayland, and only there (w20)" {
+    # A hide that fails halfway must not leave the window hidden.
+    stub kitten '[[ "$*" != *=hide ]]'
+    actions() { sed -nE 's/.* (focus-window|resize-os-window --action=.*)$/\1/p' "$T/kitten.log" | tr '\n' ' '; }
+    for display in "" wayland-0; do
+        rm -f "$T/kitten.log"
+        [[ "$(WAYLAND_DISPLAY="$display" "$SRC/sshl")" == 'sshl is already open. Switched to its window.' ]]
+        [[ "$(actions)" == "focus-window ${display:+resize-os-window --action=hide resize-os-window --action=show }" ]]
+    done
+}
+
 @test "a second list brings up the open one instead" {
     echo 192.0.2.1 > "$CACHE"
     stub nmap 'touch "$T/scanning"; sleep 1'
