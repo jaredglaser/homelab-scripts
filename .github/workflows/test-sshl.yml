@@ -25,15 +25,21 @@ jobs:
 
   e2e:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        suite: [shells, tmux, window]
+        # The version that Ubuntu 24.04 ships, and a newer one.
+        include:
+          - fzf: 0.44.1
+            fzf_sha256: 73d7946f08dae8a330f4233e3eeb71c4ffc411412e3fe8488d608dde3f7a74bd
+          - fzf: v0.54.3
+            fzf_sha256: 6867008c46307f036e48b42ab9bfdc3224657f6a65d70c58a1f456c4d9348cf6
     env:
       KITTY_VERSION: 0.51.1
       KITTY_SHA256: d309be978f017dbdcccae175d281092fefe7c8bc64478fa620581604ab0b53c0
-      FZF_VERSION: 0.54.3
-      FZF_SHA256: 6867008c46307f036e48b42ab9bfdc3224657f6a65d70c58a1f456c4d9348cf6
+      FZF_VERSION: ${{ matrix.fzf }}
+      FZF_SHA256: ${{ matrix.fzf_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build the test hosts
@@ -46,11 +52,11 @@ jobs:
       - name: Install fzf and kitty
         run: |
           cd "$RUNNER_TEMP"
-          curl -fsSL -o fzf.tgz "https://github.com/junegunn/fzf/releases/download/v$FZF_VERSION/fzf-$FZF_VERSION-linux_amd64.tar.gz"
+          curl -fsSL -o fzf.tgz "https://github.com/junegunn/fzf/releases/download/$FZF_VERSION/fzf-${FZF_VERSION#v}-linux_amd64.tar.gz"
           curl -fsSL -o kitty.txz "https://github.com/kovidgoyal/kitty/releases/download/v$KITTY_VERSION/kitty-$KITTY_VERSION-x86_64.txz"
           printf '%s\n' "$FZF_SHA256  fzf.tgz" "$KITTY_SHA256  kitty.txz" | sha256sum -c
           sudo tar -xzf fzf.tgz -C /usr/local/bin fzf
           mkdir kitty && tar -xJf kitty.txz -C kitty
           echo "$PWD/kitty/bin" >> "$GITHUB_PATH"
       - name: Run end-to-end tests
-        run: bats --jobs 4 "sshl/tests/e2e/${{ matrix.suite }}.bats"
+        run: bats --jobs 4 sshl/tests/e2e/
