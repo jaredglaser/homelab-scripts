@@ -1,100 +1,76 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SSHL_BIN="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
-
-rebuild=false
-for arg in "$@"; do
-    case "$arg" in
-        -R|--rebuild) rebuild=true ;;
-        -h|--help)
-            cat <<EOF
-Usage: $(basename "$0") [options]
-  -R, --rebuild    Nuke the tmux server and rebuild windows from cache.
-  -h, --help       Show this help.
-
-With no flags: bootstrap a new session (scan + filter on first run) or
-attach a grouped view to the existing session.
-
-Inside the session, use these key bindings to manage hosts:
-  prefix S    Scan + add or remove hosts (popup)
-  prefix O    Reorder windows (popup)
-  prefix I    Show ignored hosts to un-ignore (popup)
-  prefix H    Fuzzy jump to a host
+case "${1:-}" in
+    "") ;;
+    -h|--help)
+        cat <<EOF
+Usage: $(basename "$0")
+Opens a window with a tab for each of your hosts, or brings it up when it is
+already open. The first run scans your subnet and asks which hosts to use.
+The keys are in the strip at the bottom of the window.
 EOF
-            exit 0 ;;
-        *) echo "Unknown argument: $arg" >&2; exit 1 ;;
-    esac
-done
+        exit 0 ;;
+    *) echo "Unknown argument: $1. sshl takes none. See sshl --help." >&2; exit 1 ;;
+esac
 
-source "$(dirname "${BASH_SOURCE[0]}")/sshl-lib.sh"
+source "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/sshl-lib.sh"
 
-read_cache
-read_ignored
+# Where kitty's own installer puts it, which is not on every PATH.
+[[ ! -d "$HOME/.local/kitty.app/bin" ]] || PATH="$HOME/.local/kitty.app/bin:$PATH"
 
-built=false
-if $rebuild; then
-    if [[ ${#ips[@]} -eq 0 ]]; then
-        echo "Error: no cache to rebuild from. Run sshl with no args to bootstrap." >&2
-        exit 1
-    fi
-    build_session
-    built=true
-elif ! session_is_healthy; then
-    if [[ ${#ips[@]} -eq 0 ]]; then
-        # First-run bootstrap: scan, run filter popup in current shell,
-        # then build session from selection.
-        echo "No cached hosts. Running scan + filter to bootstrap..." >&2
-        "${SSHL_DIR}/popup-scan.sh"
-        read_cache
-        # popup-scan.sh already printed why nothing was applied (cancelled,
-        # nothing to show, no selection, write failure). Exit quietly
-        # rather than tacking on a generic catch-all message.
-        if [[ ${#ips[@]} -eq 0 ]]; then
-            exit 0
-        fi
-        build_session
-        built=true
-    else
-        build_session
-        built=true
-    fi
+version="$(kitty --version 2>/dev/null | awk '{ print $2 }')" || true
+if [[ "$(printf '0.51\n%s\n' "$version" | sort -V | head -n 1)" != 0.51 ]]; then
+    die "Error: sshl needs kitty 0.51 or newer, and found ${version:-none}. Install it from https://sw.kovidgoyal.net/kitty/binary/, then run sshl again."
+fi
+load_config
+for note in "${config_notes[@]}"; do echo "$note" >&2; done
+require ssh
+require flock
+
+mkdir -p "$STATE_DIR"
+chmod 700 "$STATE_DIR"
+socket="$STATE_DIR/kitty.sock"
+
+read_hosts
+if ! kitten @ --to "unix:$socket" ls >/dev/null 2>&1 && (( ${#ips[@]} == 0 )); then
+    "$SSHL_DIR/sshl-hosts.sh" first
+    read_hosts
+    (( ${#ips[@]} > 0 )) || exit 0
 fi
 
-# Warm host-info cache so window switches hit a fresh entry. The
-# 24h TTL in host-info.sh means most calls return cached data,
-# but cold-cache entries SSH the host and run apt-get update.
-# Backgrounding lets the user attach without waiting on those.
-echo "Warming host-info cache for ${#ips[@]} host(s) in background..." >&2
-for ip in "${ips[@]}"; do
-    u="${host_user[$ip]:-$default_user}"
-    "$INFO_SCRIPT" "$u" "$ip" >/dev/null 2>&1 &
-done
-disown -a 2>/dev/null || true
-
-# Reload conf so edits to homelab.tmux.conf take effect without --rebuild.
-"${TMUX_CMD[@]}" source-file "$TMUX_CONF" 2>/dev/null || true
-
-# Refresh the global env each run. New popups spawn fresh shells that
-# inherit this env, so the popup bindings find $SSHL_DIR / $SSHL_BIN
-# even on sessions built by an older sshl that never set them.
-session_exists && set_session_env
-
-$built || echo "Reusing existing session '$session_name' (use --rebuild to recreate)."
-
-# Grouped attach: a new session sharing the base session's windows but
-# with its own focus. destroy-unattached cleans up when the konsole
-# closes.
-attach_cmd=("${TMUX_CMD[@]}" new-session -t "$session_name" \;
-            set-option destroy-unattached on)
-
-if [[ -n "${TMUX:-}" ]]; then
-    echo "Already inside a tmux session (different server)."
-    echo "Run from a fresh terminal, or: tmux -L $SOCKET new-session -t $session_name"
-elif command -v "$terminal" &>/dev/null; then
-    "$terminal" -e "${attach_cmd[@]}" &
-    disown
-else
-    echo "Terminal '$terminal' not found; attaching in current shell." >&2
-    "${attach_cmd[@]}"
+# Two runs at once must not both start a window.
+exec 9>"$STATE_DIR/start.lock"
+flock 9
+if kitten @ --to "unix:$socket" focus-window 2>/dev/null; then
+    echo "sshl is already open. Switched to its window."
+    exit 0
 fi
+
+session="$STATE_DIR/hosts.kitty-session"
+{
+    for ip in "${ips[@]}"; do
+        printf 'new_tab %s\nlaunch --title %s %s\n' "$(name_of "$ip")" "$(name_of "$ip")" "$(pane_args shell "$ip")"
+        printf 'launch --keep-focus %s\n' "$(pane_args command "$ip")"
+    done
+    echo "launch --type=os-window-dock --dock-edge=bottom --dock-size=1 --dock-skip-focus sshl-strip.sh"
+    echo "focus_tab 0"
+} > "$session"
+
+# A window that crashed leaves its socket behind, and kitty cannot listen on it again.
+rm -f "$socket"
+log="$STATE_DIR/kitty.log"
+KITTY_CONFIG_DIRECTORY="$SSHL_DIR/kitty" KITTY_CACHE_DIRECTORY="$STATE_DIR/kitty" \
+    SSHL_CACHE="$CACHE_FILE" SSHL_LOCK="$LOCK_FILE" \
+    setsid kitty --listen-on "unix:$socket" --session "$session" \
+    -o "exe_search_path=$SSHL_DIR" -o "enabled_layouts=$layout,stack" </dev/null >"$log" 2>&1 9>&- &
+pid=$!
+until kitten @ --to "unix:$socket" ls >/dev/null 2>&1; do
+    if ! kill -0 "$pid" 2>/dev/null; then
+        status=0
+        wait "$pid" || status=$?
+        (( status == 0 )) || die "Error: kitty stopped with status $status. Its output is in $log."
+        break
+    fi
+    sleep 0.1
+done

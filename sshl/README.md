@@ -1,50 +1,51 @@
 # sshl
 
-Scans a subnet for live hosts and builds a tmux session with one SSH window per host. Each window is split into two panes: a shell on the left and `htop` (or any custom command) on the right.
+One window with a tab for each of your hosts: a shell on the left, `htop` on the right. Each shell runs inside tmux on its host, so it survives a closed window, a dropped connection or a crash of your PC.
 
-Runs on your workstation, not on the homelab nodes themselves.
+Runs on your workstation, not on the hosts.
 
-**Dependencies:** `tmux`, `nmap`, `fzf`, `konsole` (or configure your own terminal)
+## Install
 
-> [!NOTE]
-> Key-based SSH auth is strongly recommended. The script opens a session per host automatically, so if you rely on password auth you will need to sign in manually in every window, which defeats the purpose. If you haven't set up SSH keys yet, `ssh-copy-id user@host` is the quickest way to get there.
+On your PC: `ssh`, `nmap`, `fzf` and [kitty](https://sw.kovidgoyal.net/kitty/binary/) 0.51 or newer. On the hosts: `tmux`, and `htop` for the right pane. Set up SSH keys first (`ssh-copy-id user@host`), or you type a password in every pane.
 
-## Usage
+## First run
 
 ```bash
 cd sshl
-
-# First run: creates config from config.example, then edit it
-./sshl
-
-# After config is set up, the first sshl run scans the subnet and pops a
-# checklist so you pick which hosts become windows. Subsequent runs just
-# attach a new grouped view to the existing session.
-./sshl
-
-# Emergency: nuke the tmux server and rebuild from the cache
-./sshl --rebuild
+./sshl    # creates the file config. Set subnet= in it.
+./sshl    # scans the subnet, asks which hosts get a tab, opens the window
 ```
 
-Day-to-day host management (rescan + add, delete, reorder, un-ignore) lives inside the tmux session as key bindings rather than CLI flags. See below.
+After that, `./sshl` opens the same hosts, or brings up the window if it is open. `config` also takes a user, a name and commands per host. `config.example` explains them.
 
-## Keybindings
+## Keys
 
-Active inside the tmux session:
+Press them, or click them at the bottom of the window.
 
 | Key | Action |
-|-----|--------|
-| `<prefix> S` | Scan + filter popup. Each row is tagged CURRENT (already a window) or NEW (just found by the scan). Tick a CURRENT to remove its window and add the IP to `ignored.cache`. Tick a NEW to add a window for it. Untouched rows are no-ops. Ignored hosts are hidden. |
-| `<prefix> O` | Reorder popup. Arrow keys or `j`/`k` move the cursor. Press `space` to grab the highlighted host, arrows to move it, `space` again to drop, `enter` to apply, `q`/`esc` to cancel. |
-| `<prefix> I` | Show ignored hosts. Tick to un-ignore (returns them to the next scan as candidates). |
-| `<prefix> H` | Fuzzy host picker, jumps to selected window |
-| `<prefix> r` | Respawn dead pane and force-refresh host info |
-| `↻` (status bar) | Force-refresh host info for the current window |
-| Mouse | Click window tabs to switch hosts |
+|---|---|
+| `Ctrl+Shift+K` | List every key. In the list, `kitty_mod` means `Ctrl+Shift` |
+| `Ctrl+Shift+J` | Jump to a host |
+| `Ctrl+Shift+S` | Scan for hosts. Tick the ones that get a tab |
+| `Ctrl+Shift+I` | Show ignored hosts, the ones you unticked |
+| `Ctrl+Shift+R` | Reconnect this pane |
 
-> [!NOTE]
-> The script runs on a dedicated socket (`tmux -L homelab`) and won't affect your normal tmux sessions. Mouse support is enabled within the session by `homelab.tmux.conf`. The default tmux prefix is `Ctrl+b` (`<prefix>` in the keybindings above). If you've changed yours in `~/.tmux.conf`, use that instead.
+Drag a tab to move it. The mouse wheel scrolls, and the first key you press after that only returns to the prompt. Dragging over text copies it.
 
-## Configuration
+The line above a shell shows how many package updates the host has waiting, counted once a day.
 
-Configuration lives in `sshl/config` (created from `config.example` on first run). Per-host overrides for username, tab name, and pane commands are supported. See the comments in `config.example`.
+Closing the window or unticking a host ends nothing on the host. Type `exit` to end a shell.
+
+## What a red tab means
+
+The host has no tmux, or tmux could not start. You get a plain shell, and closing the window or losing the connection ends it and whatever runs in it. Install tmux on the host, then press `Ctrl+Shift+R` in its tab.
+
+## Going back to the old version
+
+Close the window, then in this repository:
+
+```bash
+git checkout 43685d8
+```
+
+The old version uses tmux and konsole on your PC, and the same `config` and hosts. `git checkout main` returns to this one. Shells that still run on a host end with `tmux -L sshl kill-server` there.

@@ -2,14 +2,11 @@
 
 A collection of scripts I use to monitor and automate tasks in my homelab environment.
 
-> [!NOTE]
-> Some scripts make assumptions about the system they're running on. The most notable is **KDE**: scripts that launch a terminal emulator default to `konsole`. Check the config for your script before running it.
-
 ## Scripts
 
 ### [sshl](sshl/README.md)
 
-Runs on your workstation. Scans a subnet for live hosts and builds a tmux session with one SSH window per host, with a shell pane and an `htop` pane per window.
+Runs on your workstation. Scans a subnet for hosts and opens a [kitty](https://sw.kovidgoyal.net/kitty/) window with a tab for each: a shell that keeps running inside tmux on the host, and `htop`.
 
 ### [pve-zfs-large-block-patch](pve-zfs-large-block-patch/README.md)
 

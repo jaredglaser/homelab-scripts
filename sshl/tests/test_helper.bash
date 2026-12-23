@@ -1,120 +1,39 @@
+# shellcheck shell=bash disable=SC2034
+# Unit tests run the real scripts with stand-ins for kitty, ssh, nmap and fzf,
+# in a folder of their own. Each stand-in logs its arguments in $T/<name>.log.
+
 setup() {
-    SSHL_SRC="$(cd "$(dirname "${BATS_TEST_FILENAME}")/.." && pwd)"
-    TEST_BIN="$(cd "$(dirname "${BATS_TEST_FILENAME}")" && pwd)/bin"
-
-    export SSHL_DIR_OVERRIDE
-    SSHL_DIR_OVERRIDE="$(mktemp -d)"
-    # sshl-lib.sh falls back to the real sshl directory and the real homelab
-    # socket when the overrides are empty, which is what a failed mktemp gives.
-    [ -d "$SSHL_DIR_OVERRIDE" ] || { echo "mktemp -d failed" >&2; return 1; }
-    export SSHL_SOCKET_OVERRIDE
-    SSHL_SOCKET_OVERRIDE="sshl-test-$$-${BATS_TEST_NUMBER:-0}"
-
-    cat > "$SSHL_DIR_OVERRIDE/config" << 'EOF'
-subnet=192.0.2.0/24
-session_name=test-homelab
-default_user=testuser
-terminal=false
-left_cmd=sleep 30
-right_cmd=sleep 30
-EOF
-
-    touch "$SSHL_DIR_OVERRIDE/homelab.tmux.conf"
-    : > "$SSHL_DIR_OVERRIDE/ips.cache"
-    : > "$SSHL_DIR_OVERRIDE/ignored.cache"
-
-    # Minimal host-info stub so fzf preview doesn't print errors
-    printf '#!/usr/bin/env bash\necho "test"\n' > "$SSHL_DIR_OVERRIDE/host-info.sh"
-    chmod +x "$SSHL_DIR_OVERRIDE/host-info.sh"
-
-    STUB_BIN="$SSHL_DIR_OVERRIDE/stub-bin"
-    mkdir -p "$STUB_BIN"
-    REAL_TMUX="$(command -v tmux)"
-    export PATH="$STUB_BIN:$TEST_BIN:$PATH"
-
-    unset _SSHL_LIB
-    source "$SSHL_SRC/sshl-lib.sh"
-    # After sourcing: SOCKET=$SSHL_SOCKET_OVERRIDE, TMUX_CMD=(tmux -L "$SOCKET")
+    SRC="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
+    # An empty T would send the scripts to the real home folder.
+    T="$(mktemp -d)" && [[ -d "$T" ]] || return 1
+    export T HOME="$T/home" XDG_STATE_HOME="$T/state" SSHL_DIR_OVERRIDE="$T/data" TMPDIR="$T/tmp"
+    export PATH="$T/bin:$PATH" KITTY_WINDOW_ID=1 TERM=xterm-256color
+    unset KITTY_LISTEN_ON TMUX
+    mkdir -p "$T"/{home,state,data,tmp,bin}
+    CACHE="$T/data/ips.cache" IGNORED="$T/data/ignored.cache" CONFIG="$T/data/config"
+    echo "subnet=192.0.2.0/24" > "$CONFIG"
+    stub ssh 'exit 255'
+    stub nmap 'exit 0'
+    stub fzf 'exit 130'
+    stub kitten 'exit 1'
+    stub kitty '[[ "$1" != --version ]] || echo "kitty 0.51.1 created by Kovid Goyal"'
+    # Reverse DNS would ask a real server.
+    stub getent 'exit 2'
 }
 
-teardown() {
-    tmux -L "$SOCKET" kill-server 2>/dev/null || true
-    rm -rf "$SSHL_DIR_OVERRIDE"
-    unset SSHL_DIR_OVERRIDE SSHL_SOCKET_OVERRIDE
-}
+teardown() { rm -rf "$T"; }
 
-# Poll capture-pane until pattern appears or timeout expires.
-wait_for_pane_content() {
-    local pane="$1" pattern="$2" timeout="${3:-5}"
-    local i
-    for i in $(seq 1 $(( timeout * 10 ))); do
-        tmux -L "$SOCKET" capture-pane -t "$pane" -p 2>/dev/null | grep -q "$pattern" && return 0
-        sleep 0.1
-    done
-    echo "Timeout waiting for pane content matching: $pattern" >&2
-    return 1
-}
-
-# Wait for a pane to disappear (its process exited and tmux removed it).
-wait_for_pane_gone() {
-    local pane="$1" timeout="${2:-10}"
-    local i
-    for i in $(seq 1 $(( timeout * 10 ))); do
-        tmux -L "$SOCKET" list-panes -a -F '#{pane_id}' 2>/dev/null | grep -qF "$pane" || return 0
-        sleep 0.1
-    done
-    echo "Timeout waiting for pane $pane to disappear" >&2
-    return 1
-}
-
-# Poll window count for session_name until it matches expected, or timeout.
-wait_for_window_count() {
-    local expected="$1" timeout="${2:-10}"
-    local i count
-    for i in $(seq 1 $(( timeout * 10 ))); do
-        count=$(tmux -L "$SOCKET" list-windows -t "=$session_name" 2>/dev/null | wc -l) || true
-        [[ "$count" -eq "$expected" ]] && return 0
-        sleep 0.1
-    done
-    echo "Timeout waiting for window count: expected $expected, got $count" >&2
-    return 1
-}
-
-# Write an executable stub that shadows a command for the current test only.
-stub_cmd() {
-    local name="$1" body="$2"
-    printf '#!/usr/bin/env bash\n%s\n' "$body" > "$STUB_BIN/$name"
-    chmod +x "$STUB_BIN/$name"
-    # Without this, a command the test already ran stays hashed to its real path.
+stub() {
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "$T/%s.log"\n%s\n' "$1" "$2" > "$T/bin/$1"
+    chmod +x "$T/bin/$1"
     hash -r
 }
 
-# Shadow tmux with a shim that fails split-window for one host, so
-# add_window gives up on that host after its window already exists.
-fail_split_for_host() {
-    stub_cmd tmux "if [[ \" \$* \" == *' split-window '* && \" \$* \" == *' HOST_IP=$1 '* ]]; then
-    echo 'simulated split-window failure' >&2
-    exit 1
-fi
-exec '$REAL_TMUX' \"\$@\""
-}
+# "! command" does not fail a bats test, this does.
+refute() { if "$@"; then return 1; fi; }
 
-# Attach a real client to session_name through a grouped session, the way
-# sshl's attach command does, and wait until tmux reports it attached.
-attach_grouped_client() {
-    TERM=xterm-256color script -qfc "tmux -L '$SOCKET' new-session -t '$session_name'" /dev/null \
-        >/dev/null 2>&1 3>&- &
-    local i
-    for i in $(seq 1 100); do
-        tmux -L "$SOCKET" list-sessions -F '#{session_group} #{session_attached}' 2>/dev/null \
-            | grep -qx "$session_name 1" && return 0
-        sleep 0.1
-    done
-    echo "Timeout waiting for a grouped client on $session_name" >&2
-    return 1
-}
+# What nmap prints for these addresses.
+found() { stub nmap "printf 'Host: %s ()\tPorts: 22/open/tcp//ssh///\n' $*"; }
 
-# @host_ip of each window in session_name, in index order, space separated.
-live_order() {
-    tmux -L "$SOCKET" list-windows -t "=$session_name" -F '#{@host_ip}' | grep . | tr '\n' ' '
-}
+# A snapshot of every file, to compare before and after.
+files() { find "$T/data" "$T/tmp" "$T/state" -type f ! -name '*.lock' -exec md5sum {} + | sort; }

@@ -1,0 +1,204 @@
+#!/usr/bin/env bats
+
+load test_helper
+
+config_fails_with() {
+    printf '%s\n' "subnet=192.0.2.0/24" "$1" > "$CONFIG"
+    run bash -c 'source "$1/sshl-lib.sh"; load_config' _ "$SRC"
+    [[ "$status" -ne 0 && "$output" == "$2" ]] || { echo "got: $output"; return 1; }
+}
+
+@test "names with a quote, a space or a line break never get past the reader (AC17)" {
+    printf '192.0.2.1\tit'"'"'s\n192.0.2.2\ta b\n192.0.2.3\t$(id)\n192.0.2.4\t"\n192.0.2.5\tok-1.lan\n' > "$CACHE"
+    source "$SRC/sshl-lib.sh"
+    load_config
+    read_hosts
+    [[ "$(for ip in "${ips[@]}"; do name_of "$ip"; echo; done | tr '\n' ' ')" == \
+        "192.0.2.1 192.0.2.2 192.0.2.3 192.0.2.4 ok-1.lan " ]]
+    refute valid_name $'a\nb'
+    refute valid_name '-x'
+}
+
+@test "a host that reports a bad name is listed and opened by its address (AC17)" {
+    echo 192.0.2.9 > "$CACHE"
+    found 192.0.2.1 192.0.2.2
+    stub ssh 'case "$*" in
+        *@192.0.2.1*) echo "a banner"; printf "SSHL_NAME=x; touch \$T/ran\n" ;;
+        *) echo "SSHL_NAME=web" ;;
+    esac'
+    stub fzf 'cat > "$T/list"; printf "192.0.2.1\tx\n192.0.2.2\tx\n"'
+    stub kitten 'case "$2" in ls) exit 1 ;; launch) echo 7 ;; esac'
+    "$SRC/sshl-hosts.sh" scan
+    grep -qP '^192.0.2.1\t192.0.2.1 +192.0.2.1  \(new\)$' "$T/list"
+    grep -qP '^192.0.2.2\t192.0.2.2 +web  \(new\)$' "$T/list"
+    grep -q -- '--tab-title 192.0.2.1 --title 192.0.2.1 --env SSHL_HOST=192.0.2.1 sshl-pane.sh shell 192.0.2.1$' "$T/kitten.log"
+    [[ ! -e "$T/ran" ]]
+}
+
+@test "the session file holds only addresses and plain names (AC17)" {
+    printf '192.0.2.1\tx\\nlaunch touch\n192.0.2.2\tweb\n' > "$CACHE"
+    "$SRC/sshl"
+    grep '^new_tab' "$T/state/sshl/hosts.kitty-session" | tr '\n' ' ' | grep -qx 'new_tab 192.0.2.1 new_tab web '
+}
+
+@test "your own left_cmd runs as written, without tmux and without a mark (AC18)" {
+    cat >> "$CONFIG" <<'C'
+host.192.0.2.1.left_cmd=printf '%s|' "{user} {ip}" 'a  b' $((40+2)); ssh -p 2222 {user}@{ip}
+C
+    run "$SRC/sshl-pane.sh" shell 192.0.2.1 </dev/null
+    [[ "$output" == *'root 192.0.2.1|a  b|42|'* ]]
+    [[ "$(cat "$T/ssh.log")" == '-p 2222 root@192.0.2.1' ]]
+    [[ ! -e "$T/kitten.log" ]]
+
+    # The same for every host, except for the line that the old config.example had.
+    echo 'left_cmd=mosh {user}@{ip}' >> "$CONFIG"
+    stub mosh 'exit 0'
+    run "$SRC/sshl-pane.sh" shell 192.0.2.2 </dev/null
+    [[ "$(cat "$T/mosh.log")" == 'root@192.0.2.2' ]]
+}
+
+@test "a config, hosts and ignored hosts of the old version keep working (AC19, w22)" {
+    cat > "$CONFIG" <<'C'
+subnet=10.1.0.0/16
+session_name=homelab
+terminal=konsole
+default_user=admin
+left_cmd=ssh {user}@{ip}
+right_cmd=ssh -t {user}@{ip} htop
+layout=main-horizontal
+host.10.1.0.5.user=bob
+host.10.1.0.5.name=web
+C
+    printf '10.1.0.9\tnas\n10.1.0.5\told-name\n10.1.0.7\t\n' > "$CACHE"
+    printf '10.1.0.8\tprinter\n' > "$IGNORED"
+    files > "$T/before"
+    run "$SRC/sshl"
+    [[ "$status" -eq 0 && "$output" == "Note: line 2 of $CONFIG: 'session_name' is no longer used. You can delete the line.
+Note: line 3 of $CONFIG: 'terminal' is no longer used. You can delete the line." ]]
+    grep -F "$T/data" < <(files) | cmp - "$T/before"
+    [[ "$(grep '^new_tab' "$T/state/sshl/hosts.kitty-session" | tr '\n' ' ')" == 'new_tab nas new_tab web new_tab 10.1.0.7 ' ]]
+    grep -q 'enabled_layouts=vertical,stack' "$T/kitty.log"
+
+    # Still the default shell, in tmux, and ssh reads your own ~/.ssh/config.
+    run "$SRC/sshl-pane.sh" shell 10.1.0.5 </dev/null
+    grep -q -- '-t bob@10.1.0.5 exec sh -c' "$T/ssh.log"
+    refute grep -qE -- '(^| )-F|IdentityFile' "$T/ssh.log"
+    run "$SRC/sshl-pane.sh" command 10.1.0.9 </dev/null
+    grep -q -- '-t admin@10.1.0.9 htop$' "$T/ssh.log"
+}
+
+@test "a cancelled list changes nothing and leaves no files (AC22)" {
+    printf '192.0.2.1\tone\n' > "$CACHE"
+    printf '192.0.2.8\teight\n' > "$IGNORED"
+    found 192.0.2.1 192.0.2.2
+    files > "$T/before"
+    "$SRC/sshl-hosts.sh" scan
+    "$SRC/sshl-hosts.sh" ignored
+    [[ "$(wc -l < "$T/fzf.log")" -ge 2 ]]
+    files | cmp - "$T/before"
+    [[ ! -e "$T/kitten.log" ]]
+
+    rm "$CACHE"
+    files > "$T/before"
+    "$SRC/sshl"
+    files | cmp - "$T/before"
+    [[ ! -e "$T/state/sshl/hosts.kitty-session" ]]
+}
+
+@test "a scan whose tab is closed part way ends nmap and leaves no files (AC22)" {
+    stub nmap 'echo $$ > "$T/nmap.pid"; exec sleep 1000'
+    files > "$T/before"
+    # As kitty does it: the tab's terminal goes away.
+    python3 - "$SRC/sshl-hosts.sh" <<'P'
+import os, pty, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], [sys.argv[1], 'scan'])
+end = time.time() + 1.8
+while not os.path.exists(os.environ['T'] + '/nmap.pid') and time.time() < end:
+    time.sleep(0.02)
+os.close(fd)
+os.waitpid(pid, 0)
+P
+    for _ in {1..40}; do kill -0 "$(cat "$T/nmap.pid")" 2>/dev/null || break; sleep 0.05; done
+    refute kill -0 "$(cat "$T/nmap.pid")"
+    files | cmp - "$T/before"
+}
+
+@test "sshl --rebuild is gone (AC25)" {
+    run "$SRC/sshl" --rebuild
+    [[ "$status" -ne 0 && "$output" == 'Unknown argument: --rebuild. sshl takes none. See sshl --help.' ]]
+    [[ ! -e "$T/kitty.log" ]]
+    run "$SRC/sshl" --help
+    [[ "$status" -eq 0 && "$output" != *rebuild* ]]
+}
+
+@test "mistakes in the config name the line (w23, w24, w25)" {
+    config_fails_with 'colour=red' "Error: line 2 of $CONFIG: unknown key 'colour'. Check the spelling, or delete the line."
+    config_fails_with 'layuot' "Error: line 2 of $CONFIG: unknown key 'layuot'. Check the spelling, or delete the line."
+    for bad in '-iL /etc/passwd' 10.1.0.0/33 10.1.0 10.1.0.300 10.1.9-3.1; do
+        config_fails_with "subnet=$bad" "Error: line 2 of $CONFIG: subnet '$bad' is not an address, an address/prefix such as 10.1.0.0/16, or an octet range such as 10.1.0-3.1-254."
+    done
+    config_fails_with 'host.10.1.0.name=web' "Error: line 2 of $CONFIG: '10.1.0' is not a valid address. Fix or delete the line."
+    config_fails_with "host.10.1.0.1.name=it's" "Error: line 2 of $CONFIG: 'it's' is not a valid name. Fix or delete the line."
+    config_fails_with 'default_user=-oProxyCommand=id' "Error: line 2 of $CONFIG: '-oProxyCommand=id' is not a valid name. Fix or delete the line."
+}
+
+@test "a saved host that is not an address is skipped with a warning, a repeated one is read once (w26)" {
+    printf '192.0.2.1\tone\nweb\n192.0.2.1\tagain\n' > "$CACHE"
+    source "$SRC/sshl-lib.sh"
+    read_hosts 2> "$T/err"
+    [[ "$(cat "$T/err")" == "Warning: skipping line 2 of $CACHE: not an IP address. Delete that line to stop this warning." ]]
+    [[ "${ips[*]}" == 192.0.2.1 ]]
+}
+
+@test "a first scan that finds nothing says which line to check (w16)" {
+    run "$SRC/sshl"
+    [[ "$status" -ne 0 && "$output" == *"No hosts answered on port 22 in 192.0.2.0/24. Check the subnet= line in $CONFIG." ]]
+}
+
+@test "a host list that cannot be saved changes neither file (w18)" {
+    printf '192.0.2.1\tone\n192.0.2.2\ttwo\n' > "$CACHE"
+    # A folder where the new file belongs fails for root too.
+    mkdir "$IGNORED.tmp"
+    stub fzf 'printf "192.0.2.1\tx\n"'
+    cp "$CACHE" "$T/before"
+    run "$SRC/sshl-hosts.sh" scan </dev/null
+    [[ "$status" -ne 0 && "$output" == *"Could not save $IGNORED, so nothing was changed. Check its permissions and the free disk space, then try again."* ]]
+    cmp "$CACHE" "$T/before"
+    [[ ! -e "$IGNORED" && ! -e "$CACHE.tmp" && ! -e "$T/kitten.log" ]]
+}
+
+@test "a missing, old or broken kitty is reported (w19, w21)" {
+    echo 192.0.2.1 > "$CACHE"
+    stub kitty 'echo "kitty 0.50.2 created by Kovid Goyal"'
+    run "$SRC/sshl"
+    [[ "$status" -ne 0 && "$output" == 'Error: sshl needs kitty 0.51 or newer, and found 0.50.2. Install it from https://sw.kovidgoyal.net/kitty/binary/, then run sshl again.' ]]
+    stub kitty 'exit 127'
+    run "$SRC/sshl"
+    [[ "$status" -ne 0 && "$output" == 'Error: sshl needs kitty 0.51 or newer, and found none. Install it from https://sw.kovidgoyal.net/kitty/binary/, then run sshl again.' ]]
+    stub kitty '[[ "$1" == --version ]] && echo "kitty 0.100.0" || { echo no display >&2; exit 3; }'
+    run "$SRC/sshl"
+    [[ "$status" -ne 0 && "$output" == "Error: kitty stopped with status 3. Its output is in $T/state/sshl/kitty.log." ]]
+    [[ "$(cat "$T/state/sshl/kitty.log")" == 'no display' ]]
+}
+
+@test "the updates count is fetched once a day and shown in the line above the shell" {
+    stub ssh 'echo "a banner"; echo SSHL_UPDATES=7'
+    stub kitten ':'
+    "$SRC/sshl-updates.sh" root@192.0.2.1 web
+    "$SRC/sshl-updates.sh" root@192.0.2.1 web
+    [[ "$(wc -l < <(grep -c . "$T/ssh.log"))" == 1 && "$(grep -c '^-n' "$T/ssh.log")" == 1 ]]
+    [[ "$(grep -c 'web · 7 updates$' "$T/kitten.log")" == 2 ]]
+    touch -d '25 hours ago' "$T/state/sshl/updates/192.0.2.1"
+    stub ssh 'echo SSHL_UPDATES=1'
+    "$SRC/sshl-updates.sh" root@192.0.2.1 web
+    tail -n 1 "$T/kitten.log" | grep -q 'web · 1 update$'
+}
+
+@test "moved tabs change places, and hosts without a tab keep theirs (AC13)" {
+    printf '192.0.2.1\tone\n192.0.2.2\ttwo\n192.0.2.3\tthree\n192.0.2.4\tfour\n' > "$CACHE"
+    SSHL_CACHE="$CACHE" SSHL_LOCK="$T/lock" PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$SRC/kitty" \
+        python3 -c 'import tab_order; tab_order.save(["192.0.2.4", "192.0.2.1", "192.0.2.3"])'
+    [[ "$(cut -f2 "$CACHE" | tr '\n' ' ')" == 'four two one three ' ]]
+}

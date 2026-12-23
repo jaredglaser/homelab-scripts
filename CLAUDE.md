@@ -34,8 +34,8 @@ Write comments that capture project-specific WHY: non-obvious constraints, worka
 
 Good example (from sshl):
 ```bash
-# Nuke the whole server, not just the base session. kill-session -t =homelab
-# leaves any grouped sessions (open konsoles) running with stale windows.
+# A window that crashed leaves its socket behind, and kitty cannot listen on it again.
+rm -f "$socket"
 ```
 
 Bad example:
@@ -66,7 +66,8 @@ Use `>&2` for all error and status output. Use `require()` to check dependencies
 
 Two scripts have bats-core suites, both run from the repo root:
 
-- `bats sshl/tests/` gives each test its own tmux socket and temp directory and sets `session_name=test-homelab`, so it cannot reach the real `homelab` session. It also stubs `nmap` and `ssh` on PATH, so it cannot reach a real host.
+- `bats sshl/tests/` gives each test its own home, state and data folders and puts stand-ins for `kitty`, `ssh`, `nmap` and `fzf` on PATH, so it cannot reach a real host or your own config.
+- `bats --jobs 4 sshl/tests/e2e/` drives the real kitty on a virtual display against sshd in Docker containers. `ssh` is a wrapper that reads only the test's own config and key. It needs kitty 0.51, Docker, `Xvfb`, `xdotool`, `xclip`, ImageMagick and GNU `parallel`, and the images from `sshl/tests/e2e/images.sh`.
 - `bats pve-zfs-large-block-patch/tests/` points the script at a temp directory through its `PVE_ZFS_PATCH_*_OVERRIDE` variables and stubs `dpkg-query` and `logger` on PATH. The script falls back to the real `/usr/share/perl5` path when those variables are empty, so `setup()` confirms `mktemp -d` worked before exporting them.
 
 Before adding tests to other scripts, consider blast radius: scripts that could cause real damage (data loss, network changes, service disruption) are higher priority than easily-recovered ones.

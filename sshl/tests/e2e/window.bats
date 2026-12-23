@@ -1,0 +1,232 @@
+#!/usr/bin/env bats
+# The window: the strip, the keys, the lists, the tab order, and who may control kitty.
+
+load helper
+setup() { start_desktop; }
+teardown() {
+    TMUX_TMPDIR="$T" tmux -L first kill-server 2>/dev/null || true
+    stop_desktop
+}
+
+list_shows() { k get-text --match cmdline:sshl-hosts.sh | tr '\n' ' ' | tr -s ' ' | grep -qF -- "$1"; }
+no_list() { refute k ls --match cmdline:sshl-hosts.sh; }
+cached() { cut -f1 "$SSHL_DIR_OVERRIDE/ips.cache" | tr '\n' ' '; }
+ignored() { cut -f1 "$SSHL_DIR_OVERRIDE/ignored.cache" | tr '\n' ' '; }
+TICK='Ticked hosts get a tab. Tab or right-click ticks a host, Enter applies, Esc cancels.'
+
+@test "each entry of the strip runs its action and gives the keyboard back (AC14, w12)" {
+    host pve01 13
+    host pve02 13
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    until_ok 10 shows shell "$IP_pve02" '~#'
+    is 'Ctrl+Shift+  K all keys  J jump to host  S scan for hosts  I ignored hosts  R reconnect' \
+        k get-text --match cmdline:sshl-strip.sh
+
+    typing_reaches() {
+        type_text "echo $2"
+        key Return
+        until_ok 5 shows shell "$1" "$2 $2"
+    }
+    click 15 44     # K all keys
+    until_ok 5 eval 'k get-text | grep -q "Action aliases"'
+    [[ "$(k get-text | grep -oE 'all_keys|jump_to_host|scan_for_hosts|ignored_hosts|reconnect|copy_to_clipboard' | sort -u | wc -l)" -ge 5 ]]
+    key Escape
+    until_ok 5 shows shell "$IP_pve01" '~#'
+    typing_reaches "$IP_pve01" after-keys
+
+    click 28 44     # J jump to host
+    until_ok 5 eval 'k get-text | grep -q "Choose a tab"'
+    type_text 2
+    until_ok 5 eval 'k ls --match "state:focused" | grep -q "SSHL_HOST\": \"$IP_pve02"'
+    typing_reaches "$IP_pve02" after-jump
+
+    : > "$T/found"
+    click 45 44     # S scan for hosts
+    until_ok 5 list_shows "Scan of 192.0.2.0/24 found no new hosts. $TICK"
+    key Escape
+    until_ok 5 no_list
+    typing_reaches "$IP_pve02" after-scan
+
+    click 65 44     # I ignored hosts
+    until_ok 5 list_shows 'No ignored hosts.'
+    key Return
+    until_ok 5 no_list
+    typing_reaches "$IP_pve02" after-ignored
+
+    client() { on "$ID_pve02" tmux -L sshl list-clients -t main -F '#{client_pid}'; }
+    old="$(client)"
+    click 82 44     # R reconnect
+    until_ok 10 eval '[[ -n "$(client)" && "$(client)" != "$old" ]]'
+    until_ok 5 shows shell "$IP_pve02" 'after-ignored after-ignored'
+    typing_reaches "$IP_pve02" after-reconnect
+}
+
+@test "unticking a host closes its tab, keeps its shell running, and the ignored list brings it back (AC21, w13, w14, w17)" {
+    host pve01 13
+    host pve02 13
+    host pve03 13
+    # pve03 is found by the scan, and has no tab yet.
+    sed -i '$d' "$SSHL_DIR_OVERRIDE/ips.cache"
+    printf '%s\n' "$IP_pve01" "$IP_pve02" "$IP_pve03" > "$T/found"
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    send "$IP_pve01" 'sleep 4321\n'
+    until_ok 5 on_quiet "$ID_pve01" pgrep -f 'sleep 4321'
+
+    key ctrl+shift+s
+    until_ok 10 list_shows "$TICK"
+    until_ok 5 list_shows "$IP_pve03 pve03 (new)"
+    list_shows '(2)'
+    # The list runs in a tab of its own, so the host's tab closing under it is safe.
+    row="$(k get-text --match cmdline:sshl-hosts.sh | grep -n 'pve01' | cut -d: -f1)"
+    click 10 $(( row + 1 )) 3
+    until_ok 5 list_shows '(1)'
+    row="$(k get-text --match cmdline:sshl-hosts.sh | grep -n 'pve03' | cut -d: -f1)"
+    click 10 $(( row + 1 )) 3
+    until_ok 5 list_shows '(2)'
+    key Return
+    until_ok 10 no_list
+    [[ "$(tabs | tr '\n' ' ')" == "pve02 pve03 " ]]
+    [[ "$(cached)" == "$IP_pve02 $IP_pve03 " && "$(ignored)" == "$IP_pve01 " ]]
+    until_ok 10 shows shell "$IP_pve03" '~#'
+    until_ok 10 shows command "$IP_pve03" 'Load average'
+    on_quiet "$ID_pve01" pgrep -f 'sleep 4321'
+
+    key ctrl+shift+i
+    until_ok 5 list_shows 'Tick a host to offer it again in the next scan. Tab or right-click ticks, Enter applies, Esc cancels.'
+    key Tab
+    key Return
+    until_ok 5 no_list
+    [[ -z "$(ignored)" ]]
+
+    key ctrl+shift+s
+    until_ok 10 list_shows "$IP_pve01 pve01 (new)"
+    until_ok 5 list_shows '(2)'
+    key Tab Tab
+    until_ok 5 list_shows '(0)'
+    key Return
+    until_ok 5 list_shows 'At least one host needs a tab, so nothing was changed.'
+    key Return
+    until_ok 5 no_list
+    [[ "$(cached)" == "$IP_pve02 $IP_pve03 " && -z "$(ignored)" ]]
+}
+
+@test "a dragged tab keeps its place after a crash (AC13)" {
+    host pve01 13
+    host pve02 13
+    host pve03 13
+    open_sshl
+    for ip in "$IP_pve01" "$IP_pve02" "$IP_pve03"; do until_ok 10 shows shell "$ip" '~#'; done
+    # Each tab is ten cells wide.
+    move() { drag 5 0 27 0; until_ok 2 is "$IP_pve02 $IP_pve03 $IP_pve01 " cached; }
+    # On a busy machine kitty can still be starting the drag when the button is let go.
+    until_ok 20 move
+    pkill -KILL -f -- "--listen-on unix:$T/state"
+    open_sshl
+    [[ "$(tabs | tr '\n' ' ')" == "pve02 pve03 pve01 " ]]
+}
+
+@test "a program on a host cannot control kitty (AC15)" {
+    host pve01 13
+    host pve02 13 'rm /usr/bin/tmux'
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    until_ok 10 shows shell "$IP_pve02" '~#'
+    before="$(tabs)"
+    for ip in "$IP_pve01" "$IP_pve02"; do
+        for cmd in '{"cmd":"set-tab-title","version":[0,51,0],"payload":{"title":"hacked"}}' \
+                   '{"cmd":"launch","version":[0,51,0],"payload":{"args":["sh"],"type":"tab"}}' \
+                   '{"cmd":"close-tab","version":[0,51,0],"payload":{}}'; do
+            send "$ip" "printf '\\\\033P@kitty-cmd$cmd\\\\033\\\\\\\\'\n"
+            # The same through the way a program inside tmux talks to the terminal around it.
+            send "$ip" "printf '\\\\033Ptmux;\\\\033\\\\033P@kitty-cmd$cmd\\\\033\\\\033\\\\\\\\\\\\033\\\\\\\\'\n"
+        done
+        # A forged mark of sshl's own, and a title. Then proof that all of it was read.
+        send "$ip" "printf '\\\\033]1337;SetUserVar=SSHL_HOST=MQ==\\\\007\\\\033]2;hacked\\\\007'; clear; echo al\"\"l-read\n"
+        until_ok 10 shows shell "$ip" all-read
+    done
+    [[ "$(tabs)" == "$before" ]]
+    refute grep -q hacked <(k ls | grep '"title"')
+}
+
+@test "your own kitty is not affected (AC16)" {
+    host pve01 13
+    mkdir -p "$HOME/.config/kitty"
+    echo 'background #112233' > "$HOME/.config/kitty/kitty.conf"
+    find "$HOME" -path "*itty*" -type f -exec md5sum {} + > "$T/before"
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    find "$HOME" -path "*itty*" -type f -exec md5sum {} + > "$T/after"
+    cmp "$T/before" "$T/after"
+
+    kitty --listen-on "unix:$T/own.sock" -o allow_remote_control=yes -o update_check_interval=0 sleep 1000 >/dev/null 2>&1 &
+    own="unix:$T/own.sock"
+    until_ok 10 kitten @ --to "$own" ls
+    kitten @ --to "$own" get-colors | grep -q 'background *#112233'
+    [[ "$(kitten @ --to "$own" ls | grep -c '"cmdline"')" == 2 ]]    # its one window and the program in it
+    refute kitten @ --to "$own" get-text --match cmdline:sshl
+    refute kitten @ --to "$own" action scan_for_hosts
+    kill %%
+}
+
+@test "F1 to F10 reach htop, and Enter runs it again after it ends (AC12, w11)" {
+    host pve01 13
+    open_sshl
+    until_ok 10 shows command "$IP_pve01" 'Load average'
+    k focus-window --match "$(pane command "$IP_pve01")"
+    opens() { key "$1"; until_ok 5 shows command "$IP_pve01" "$2"; }
+    leaves() { key "$1"; until_ok 5 refute shows command "$IP_pve01" "$2"; }
+    opens F1 'Released under the GNU'
+    leaves Escape 'Released under the GNU'
+    opens F2 'Categories'
+    leaves F10 'Categories'
+    opens F3 'Search:'
+    leaves Escape 'Search:'
+    opens F4 'Filter:'
+    # Down to one process, for F7 and F8.
+    type_text /usr/sbin/sshd
+    leaves Return 'Filter:'
+    opens F5 'F5List'      # the label of F5 while the tree shows
+    leaves F5 'F5List'
+    opens F6 'Sort by'
+    leaves Escape 'Sort by'
+    nice() { on "$ID_pve01" ps -o ni= -p 1 | tr -d ' '; }
+    key F8
+    until_ok 5 is 1 nice
+    key F7
+    until_ok 5 is 0 nice
+    opens F9 'Send signal:'
+    leaves Escape 'Send signal:'
+    opens F10 'htop on pve01 has ended. Press Enter to run it again.'
+    key Return
+    until_ok 10 shows command "$IP_pve01" 'Load average'
+}
+
+@test "a second sshl brings up the open window (w20)" {
+    host pve01 13
+    open_sshl
+    [[ "$("$SSHL/sshl")" == 'sshl is already open. Switched to its window.' ]]
+    [[ "$(pgrep -c -f -- "--listen-on unix:$T/state")" == 1 ]]
+}
+
+@test "the first run offers every host, and the ones you untick are left out (w13)" {
+    host pve01 13
+    host pve02 13
+    rm "$SSHL_DIR_OVERRIDE/ips.cache"
+    printf '%s\n' "$IP_pve01" "$IP_pve02" > "$T/found"
+    # Any terminal will do for the first run. This one is a tmux of the test's own.
+    export TMUX_TMPDIR="$T"
+    term() { tmux -L first "$@"; }
+    first_shows() { term capture-pane -p | tr '\n' ' ' | tr -s ' ' | grep -qF -- "$1"; }
+    term -f /dev/null new-session -d -x 60 -y 20 "'$SSHL/sshl'; echo finished; sleep 1000"
+    until_ok 10 first_shows "$TICK"
+    until_ok 5 first_shows '(2)'
+    first_shows "$IP_pve01 pve01"
+    term send-keys Tab
+    until_ok 5 first_shows '(1)'
+    term send-keys Enter
+    until_ok 10 first_shows finished
+    [[ "$(tabs)" == pve02 ]]
+    [[ "$(cached)" == "$IP_pve02 " && "$(ignored)" == "$IP_pve01 " ]]
+}

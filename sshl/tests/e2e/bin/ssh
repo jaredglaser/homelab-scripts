@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+exec /usr/bin/ssh -F "$E2E_DIR/ssh_config" "$@"

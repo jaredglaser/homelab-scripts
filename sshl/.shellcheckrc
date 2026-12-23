@@ -1,0 +1,4 @@
+external-sources=true
+source-path=SCRIPTDIR
+# Commands for the hosts, escape codes and a file that is written, then read, all on purpose.
+disable=SC2016,SC1003,SC2094
