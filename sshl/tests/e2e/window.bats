@@ -175,8 +175,9 @@ TICK='Ticked hosts get a tab. Tab or right-click ticks a host, Enter applies, Es
     open_sshl
     until_ok 10 shows command "$IP_pve01" 'Load average'
     k focus-window --match "$(pane command "$IP_pve01")"
-    opens() { key "$1"; until_ok 5 shows command "$IP_pve01" "$2"; }
-    leaves() { key "$1"; until_ok 5 refute shows command "$IP_pve01" "$2"; }
+    press() { if [[ "$1" == F* ]]; then f_key "${1#F}"; else key "$1"; fi; }
+    opens() { press "$1"; until_ok 5 shows command "$IP_pve01" "$2"; }
+    leaves() { press "$1"; until_ok 5 refute shows command "$IP_pve01" "$2"; }
     opens F1 'Released under the GNU'
     leaves Escape 'Released under the GNU'
     opens F2 'Categories'
@@ -192,9 +193,9 @@ TICK='Ticked hosts get a tab. Tab or right-click ticks a host, Enter applies, Es
     opens F6 'Sort by'
     leaves Escape 'Sort by'
     nice() { on "$ID_pve01" ps -o ni= -p 1 | tr -d ' '; }
-    key F8
+    press F8
     until_ok 5 is 1 nice
-    key F7
+    press F7
     until_ok 5 is 0 nice
     opens F9 'Send signal:'
     leaves Escape 'Send signal:'

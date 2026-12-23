@@ -88,6 +88,9 @@ shows() { text "$1" "$2" | tr '\n' ' ' | tr -s ' ' | grep -qF -- "$3"; }
 send() { k send-text --match "$(pane shell "$1")" "$2"; }
 tabs() { k ls | python3 -c 'import json,sys; [print(t["title"]) for w in json.load(sys.stdin) for t in w["tabs"]]'; }
 key() { xdotool key --clearmodifiers "$@"; }
+# f_key <1-10>: by keycode, as a keyboard does it. With xkb-data 2.46 xdotool
+# holds Alt when it is given the name F1, and the host then gets Alt+F1.
+f_key() { key $(( 66 + $1 )); }
 type_text() { xdotool type --clearmodifiers "$1"; }
 # title <ip>, tab_title <ip>: the line above a host's shell, and its tab's name.
 title() { k ls --match "$(pane shell "$1")" | python3 -c 'import json,sys; print(json.load(sys.stdin)[0]["tabs"][0]["windows"][0]["title"])'; }
