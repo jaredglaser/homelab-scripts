@@ -151,6 +151,21 @@ C
     refute left
 }
 
+@test "a host whose tmux does not start is noticed, however soon the login ends (w3, w4)" {
+    for answer in 42 43; do
+        # As a fast host does it: the answer comes right after the login.
+        stub ssh '[[ "$*" == *"exec sh -c"* && "$*" != *BatchMode* ]] || exit 255
+            [[ "$*" =~ "kill -USR1 "([0-9]+) ]]
+            kill -USR1 "${BASH_REMATCH[1]}"
+            exit '"$answer"
+        for _ in {1..15}; do
+            run "$SRC/sshl-pane.sh" shell 192.0.2.1 </dev/null
+            if (( answer == 42 )); then text='is not installed on'; else text='did not start, so this is'; fi
+            [[ "$output" == *"$text"* ]] || { echo "$answer: $output"; false; }
+        done
+    done
+}
+
 @test "a config, hosts and ignored hosts of the old version keep working (AC19, w22)" {
     cat > "$CONFIG" <<'C'
 subnet=10.1.0.0/16

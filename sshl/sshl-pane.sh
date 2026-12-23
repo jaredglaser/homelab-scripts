@@ -103,14 +103,14 @@ stop_updates() {
 
 # Runs a command with the pane's terminal as its input and sets rc. It runs in
 # the background, because bash holds back a trap until a foreground command ends.
+# The status comes through fd 9: when the command ends just as a trap runs,
+# wait loses it, and a host without tmux would look like a shell that was closed.
+exec 9<> <(:)
 await() {
-    local child status
-    "$@" <&0 &
-    child=$!
-    # A trap ends the wait early, and the next wait gives the real status, or
-    # 127 when the command had just ended.
-    rc=127
-    while trapped=false; wait "$child"; status=$?; (( status == 127 )) || rc=$status; $trapped; do :; done
+    { "$@" 9>&-; echo "$?" >&9; } <&0 &
+    local child=$!   # a trap starts jobs too
+    while trapped=false; wait "$child" 2>/dev/null; $trapped; do :; done
+    read -rt 1 -u 9 rc || rc=129   # a hangup ended it
 }
 
 # wait_enter [seconds]
