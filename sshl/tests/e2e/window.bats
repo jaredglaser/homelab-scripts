@@ -294,7 +294,7 @@ E
     [[ "$output" == 'Created config from config.example.'* ]]
 
     mkdir "$T/old"
-    git -C "$E2E/../../.." archive --format=tar 43685d8:sshl | tar -xf - -C "$T/old"
+    git -C "$E2E/../../.." archive --format=tar 43685d893190081ad852cad3e45b90a3efe70a08:sshl | tar -xf - -C "$T/old"
     cp "$SSHL_DIR_OVERRIDE"/{config,ips.cache} "$T/old/"
     printf '#!/bin/sh\nexit 0\n' > "$T/konsole"
     chmod +x "$T/konsole"

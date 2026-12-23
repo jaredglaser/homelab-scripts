@@ -42,6 +42,8 @@ jobs:
       FZF_SHA256: ${{ matrix.fzf_sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Get the old version, for the test that goes back to it
+        run: git fetch --depth 1 origin 43685d893190081ad852cad3e45b90a3efe70a08
       - name: Build the test hosts
         run: sshl/tests/e2e/images.sh
       - name: Install dependencies

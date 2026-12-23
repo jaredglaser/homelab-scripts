@@ -63,9 +63,23 @@ until_ok() {
     local end=$(( SECONDS + $1 ))
     shift
     until "$@" >/dev/null 2>&1; do
-        (( SECONDS < end )) || { echo "timed out: $*" >&2; return 1; }
+        (( SECONDS < end )) || { echo "timed out: $*" >&2; state >&2; return 1; }
         sleep 0.1
     done
+}
+
+# What every tab and pane shows, to explain a timeout.
+state() {
+    local id line
+    while IFS=$'\t' read -r id line; do
+        echo "--- $line"
+        k get-text --match "id:$id" 2>&1 | grep . | tail -n 20
+    done < <(k ls 2>/dev/null | python3 -c '
+import json, sys
+for w in json.load(sys.stdin):
+    for t in w["tabs"]:
+        for p in t["windows"]:
+            print(p["id"], "tab [%s] pane [%s] %s" % (t["title"], p["title"], " ".join(p["cmdline"][-3:])), sep="\t")' 2>/dev/null)
 }
 
 # "! command" does not fail a bats test, this does.

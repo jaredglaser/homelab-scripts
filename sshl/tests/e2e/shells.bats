@@ -57,6 +57,8 @@ nothing_left() { refute pgrep -f "$T/state/sshl|sshl-(pane|strip|updates|hosts).
         echo 3 > "$T/state/sshl/updates/$1"
         KITTY_LISTEN_ON="unix:$T/state/sshl/kitty.sock" KITTY_WINDOW_ID="$id" "$SSHL/sshl-updates.sh" "root@$1" "$2" || true
     }
+    # Not before the panes' own checks are done, which would write their count over this one.
+    until_ok 30 eval '[[ "$(title "$IP_pve01")" == *updates && -s "$T/state/sshl/updates/$IP_pve02" ]]'
     updates "$IP_pve01" pve01
     updates "$IP_pve02" pve02
     is 'pve01 · 3 updates' title "$IP_pve01"
