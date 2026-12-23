@@ -33,7 +33,7 @@ fill() {
 # Ends a dead connection within 40 seconds. LocalCommand runs once the login
 # has succeeded, which ssh's exit status cannot tell: it is 255 both for a
 # refused login and for a lost connection.
-ssh_opts=(-o LogLevel=ERROR -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3
+ssh_opts=(-o LogLevel=INFO -o ConnectTimeout=10 -o ServerAliveInterval=10 -o ServerAliveCountMax=3
           -o ControlPath=none -o RemoteCommand=none -o PermitLocalCommand=yes -o "LocalCommand=kill -USR1 $$")
 
 # Runs on the host. $1 is a line to print first in a new tmux session. It starts
@@ -122,14 +122,16 @@ wait_enter() {
     (( rc != 1 )) || exit   # 1 is a closed window, more than 128 a timeout
 }
 
-# Runs ssh, or the pane's own command. On an automatic retry it keeps a copy of
-# what ssh says, because that decides whether another try is allowed.
+# Runs ssh, or the pane's own command. Once the host was reached it keeps what
+# ssh says, because that decides whether another try is allowed.
 run() {
-    login=false errors=""
+    login=false screen=""
+    : > "$log"
     if $reached_before; then
         exec 7<> <(:)
         await env --default-signal=INT,QUIT "$@" 2> >(trap "" HUP INT QUIT; tee >(exec >&7; tail -c 9999; printf '\0') >&8)
-        IFS= read -rd '' -t 1 -u 7 errors
+        IFS= read -rd '' -t 1 -u 7 screen
+        $login || grep -av '^debug1: ' "$log"
     else
         await env --default-signal=INT,QUIT "$@"
     fi
@@ -137,14 +139,17 @@ run() {
     # raw, on the alternate screen, reporting the mouse.
     stty sane
     printf '\033[?1049l\033[?1000;1002;1003;1006;2004;1l\033[?25h\033[0m\r'
+    # ssh's last line is "Connection to ... closed.", also when that was no loss.
+    [[ "$kind" != tmux && "$kind" != plain ]] || ! $login || (( rc == 255 )) || printf '\033[A\033[2K'
 }
 
 ended_text="The earlier shell on $name has ended, probably because the host restarted. This is a new one."
-ended="" login=false login_at=0 reached=false known=false delay=5 state=""
+ended="" login=false login_at=0 reached=false known=false delay=5 state="" asked_again=false
 trap on_connected USR1
 trap : INT
 # shellcheck disable=SC2046  # one number per word
-trap 'kill $(jobs -p) 2>/dev/null' EXIT
+trap 'kill $(jobs -p) 2>/dev/null; rm -f "$log"' EXIT
+log="$(mktemp)"
 
 cmd="${host_right_cmd[$ip]:-$right_cmd}"
 [[ "$pane" != shell ]] || cmd="${host_left_cmd[$ip]:-$left_cmd}"
@@ -160,8 +165,8 @@ fi
 
 while :; do
     restarting=false reached_before=$reached opts=("${ssh_opts[@]}")
-    # At its usual level ssh says nothing about an account that has expired.
-    ! $reached || opts=(-o LogLevel=INFO "${opts[@]}")
+    # The usual level does not tell how far a login came, and differs per version.
+    ! $reached || opts=(-o LogLevel=DEBUG1 -E "$log" "${opts[@]}")
     # What was typed while the connection was gone must not run in the shell.
     # ssh reads the terminal only after this command, and takes the first one given.
     [[ "$state" != lost* && "$state" != again ]] ||
@@ -178,7 +183,13 @@ while :; do
         [[ -z "${host_left_cmd[$ip]:-$left_cmd}" ]] || known=true
     fi
     ! $login || ! kitten @ ls --match "$(host_match "$ip") and var:host_ran=1" >/dev/null 2>&1 || known=true
-    pane_state "$kind" "$rc" "$login" "$reached_before" "$known" "$errors"
+    pane_state "$kind" "$rc" "$login" "$reached_before" "$known" "$screen" "$(<"$log")"
+    # A host that is not known yet may have refused the command, or the connection
+    # dropped before it ran. A second try tells, once per connection that lasted.
+    ! $login || (( SECONDS - login_at < 60 )) || asked_again=false
+    if [[ "$kind $rc $login $known $asked_again" =~ ^(tmux|command)" 255 true false false"$ ]]; then
+        state=again asked_again=true
+    fi
     ! $restarting || state=again
 
     case "$state" in

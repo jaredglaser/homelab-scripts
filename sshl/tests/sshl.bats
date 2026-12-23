@@ -93,7 +93,8 @@ config_fails_with() {
         'command 255  true  *     false *       ended'
         'command [!2]* true *     *     *       ended'
     )
-    declare -A words=([none]="" [refused]="root@192.0.2.1: Permission denied (publickey)."
+    began=$'debug1: SSH2_MSG_SERVICE_ACCEPT received\n'
+    declare -A words=([none]="" [refused]="${began}root@192.0.2.1: Permission denied (publickey)."
                       [network]="ssh: connect to host 192.0.2.1 port 22: No route to host")
     for facts in {tmux,plain,command,custom}" "{0,1,42,43,44,45,130,255}" "{true,false}" "{true,false}" "{true,false}" "{none,refused,network}; do
         read -r kind status login reached known said <<< "$facts"
@@ -106,37 +107,56 @@ config_fails_with() {
                 matches=$(( matches + 1 )) expected="${want[6]}"
             fi
         done
-        pane_state "$kind" "$status" "$login" "$reached" "$known" "${words[$said]}"
+        pane_state "$kind" "$status" "$login" "$reached" "$known" "" "${words[$said]}"
         [[ "$matches $state" == "1 $expected" ]] || { echo "$facts: $state, $matches rows, last $expected"; false; }
     done
 }
 
-@test "a refusal is told by what ssh says (AC8)" {
-    source "$SRC/sshl-lib.sh"
+# Reads "<screen> # <log>" lines, with | for a line break and LOGIN for the sign that the login had begun.
+all_are() {
+    local line text
     while IFS= read -r line; do
-        pane_state tmux 255 false true false "${line//|/$'\n'}"
-        [[ "$state" == unreachable ]] || { echo "not seen as refused: $line"; false; }
-    done <<'M'
-root@192.0.2.1: Permission denied (publickey).
-Received disconnect from 192.0.2.1 port 22:2: Too many authentication failures
-Host key verification failed.
-Your account has expired; please contact your system administrator.|Connection closed by 192.0.2.1 port 22
-Your account has expired; please contact your system administrator.|Connection closed by UNKNOWN port 65535
-Connection closed by 192.0.2.1 port 22|kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
-root@192.0.2.7: Permission denied (publickey).|kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
-M
-    while IFS= read -r line; do
-        pane_state tmux 255 false true false "${line//|/$'\n'}"
-        [[ "$state" == lost ]] || { echo "seen as refused: $line"; false; }
-    done <<'M'
-ssh: connect to host 192.0.2.1 port 22: No route to host
-Connection timed out during banner exchange
-kex_exchange_identification: Connection closed by remote host|Connection closed by 192.0.2.1 port 22
-Unauthorized access is denied. Authentication is logged.|Connection to 192.0.2.1 closed by remote host.
-System is booting up. Unprivileged users are not permitted to log in yet. Please come back later.|Connection closed by 192.0.2.1 port 22
-ssh: connect to host 192.0.2.7 port 22: Connection refused|Connection closed by UNKNOWN port 65535
-channel 0: open failed: connect failed: No route to host|stdio forwarding failed|Connection closed by UNKNOWN port 65535
+        for text in "$line" "${line//|/$'\r'|}"; do
+            text="${text//LOGIN/debug1: SSH2_MSG_SERVICE_ACCEPT received}"
+            text="${text//|/$'\n'}"
+            pane_state tmux 255 false true false "${text%% # *}" "${text#* # }"
+            # shellcheck disable=SC2031  # nothing here runs in a subshell
+            [[ "$state" == "$1" ]] || { echo "$state: $line"; return 1; }
+        done
+    done
+}
 
+# What OpenSSH 8.4, 9.2, 9.6 and 10.0 say. They differ only in what a jump host says.
+@test "a refused login is told from a connection that is lost (AC7, AC8)" {
+    source "$SRC/sshl-lib.sh"
+    all_are unreachable <<'M'
+ # LOGIN|root@192.0.2.1: Permission denied (publickey).
+ # LOGIN|Received disconnect from 192.0.2.1 port 22:2: Too many authentication failures|Disconnected from 192.0.2.1 port 22
+ # LOGIN|Received disconnect from 192.0.2.1 port 22:14: No supported authentication methods available|Disconnected from 192.0.2.1 port 22
+ # Host key verification failed.
+Your account has expired; please contact your system administrator.| # LOGIN|Connection closed by 192.0.2.1 port 22
+A banner without a line break # LOGIN|Connection closed by 192.0.2.1 port 22
+ # LOGIN|Connection closed by UNKNOWN port 65535
+Your account has expired; please contact your system administrator.|Connection closed by 192.0.2.7 port 22| # kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
+A banner without a line breakConnection closed by 192.0.2.7 port 22| # kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
+root@192.0.2.7: Permission denied (publickey).| # kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
+Host key verification failed.| # kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
+M
+    all_are lost <<'M'
+ # 
+ # ssh: connect to host 192.0.2.1 port 22: No route to host
+ # ssh: Could not resolve hostname pve01: Name or service not known
+ # Connection timed out during banner exchange|Connection to 192.0.2.1 port 22 timed out
+ # kex_exchange_identification: Connection closed by remote host|Connection closed by 192.0.2.1 port 22
+ # Connection closed by 192.0.2.1 port 22
+ # LOGIN|Connection reset by 192.0.2.1 port 22
+Access is denied to strangers. Authentication is logged.| # ssh: connect to host 192.0.2.1 port 22: Connection refused
+System is booting up. Unprivileged users are not permitted to log in yet. Please come back later.| # LOGIN|Connection closed by 192.0.2.1 port 22
+System is booting up. Unprivileged users are not permitted to log in yet. Please come back later.|Connection closed by 192.0.2.7 port 22| # Connection closed by UNKNOWN port 65535
+ssh: Could not resolve hostname jump: Name or service not known| # kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
+kex_exchange_identification: Connection closed by remote host|Connection closed by 192.0.2.7 port 22| # kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
+ssh: connect to host 192.0.2.7 port 22: Connection refused|Connection closed by UNKNOWN port 65535| # Connection closed by UNKNOWN port 65535
+channel 0: open failed: connect failed: No route to host|stdio forwarding failed| # kex_exchange_identification: Connection closed by remote host|Connection closed by UNKNOWN port 65535
 M
 }
 

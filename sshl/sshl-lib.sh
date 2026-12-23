@@ -20,23 +20,27 @@ for_any_shell() {
         "$(printf %s "$1" | od -An -v -to1 | tr -d '\n' | sed 's/ /\\0/g')" "${2:-}"
 }
 
-# pane_state <kind> <status> <login> <reached> <known> <errors>: sets state to
-# what happened in a pane whose program is over. login: this try got in. reached:
-# an earlier one did, and the shell has not ended on purpose since. known: this
-# host runs commands, which not every router does. "closed" needs an answer from
-# the host and a refusal needs ssh's own words. The rest is a lost connection.
-# A host that closes the connection during the login has refused it, for example
-# for an expired account. Not before it has said who it is, nor while it boots.
+# pane_state <kind> <status> <login> <reached> <known> <screen> <log>: sets state
+# to what happened in a pane whose program is over. login: this try got in.
+# reached: an earlier one did, and the shell has not ended on purpose since.
+# known: this host runs commands, which not every router does. "closed" needs an
+# answer from the host. A refusal needs ssh's own words, and that the login had
+# begun: an end before that is the network, a proxy, or a host that is starting.
+# log is what ssh wrote about its own connection, screen what came from a banner
+# or a jump host. A jump host has no log, so there its words have to do.
 pane_state() {
-    local said="${6//$'\r'/}"
-    local refused=$'(^|\n)Connection closed by |Permission denied \\(|authentication failures|verification failed'
-    local network='ssh: connect to host|stdio forwarding failed|Unprivileged users are not permitted to log in'
-    said="${said//kex_exchange_identification: Connection closed by remote host$'\n'Connection closed by/}"
+    local denied='Permission denied \(|authentication failures|No supported authentication' refused=false
+    local screen="${6//$'\r'/}" closed='Connection closed by'
+    local early="kex_exchange_identification: $closed remote host"$'\n'"$closed"
+    [[ "$7" != *'SSH2_MSG_SERVICE_ACCEPT received'* || ! "$7" =~ $denied|$closed ]] || refused=true
+    [[ ! "${screen//$early/}" =~ $denied|$closed\ [0-9a-f.:]+\ port ]] || refused=true
+    [[ "$6$7" != *'Host key verification failed'* ]] || refused=true
+    [[ "$6" != *'Unprivileged users are not permitted to log in'* ]] || refused=false
     case "$1 $2 $3" in
         custom*)      state=ended ;;
         *" false")
             state=unreachable
-            if $4 && [[ "$said" =~ $network || ! "$said" =~ $refused ]]; then state=lost; fi ;;
+            ! $4 || $refused || state=lost ;;
         "tmux 42 "*)  state=no_tmux ;;
         "tmux 43 "*)  state=tmux_failed ;;
         "tmux 44 "*)  state=closed ;;

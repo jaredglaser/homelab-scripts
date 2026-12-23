@@ -40,6 +40,7 @@ nothing_left() { refute pgrep -f "$T/state/sshl|sshl-(pane|strip|updates|hosts).
     until_ok 10 is 'NO TMUX: closing or dropping ends this shell' title "$IP_pve02"
     until_ok 5 shows shell "$IP_pve02" 'tmux is not installed on pve02, so this is a plain shell. It ends if you close the window or the connection drops. To protect it, install tmux on pve02, then press Ctrl+Shift+R here.'
     until_ok 5 shows shell "$IP_pve02" '~#'
+    refute shows shell "$IP_pve02" 'Connection to'
     # Seen from the tab of pve01, and from its own.
     until_ok 5 tab_bar_has 'srgb(95,0,48)'
     k focus-tab --match 'title:^pve02$'
@@ -156,6 +157,7 @@ refuse_logins() {
     until_ok 10 shows shell "$IP_pve01" '~#'
     send "$IP_pve01" 'exit\n'
     until_ok 5 shows shell "$IP_pve01" 'You closed the shell on pve01. Press Enter to open a new one.'
+    refute shows shell "$IP_pve01" 'Connection to'
     key Return
     until_ok 5 shows shell "$IP_pve01" '~#'
     refute shows shell "$IP_pve01" 'The earlier shell'
@@ -322,6 +324,80 @@ logins() { docker logs "$1" 2>&1 | grep -c '^Accepted'; }
     until_ok 10 shows shell "$IP_pve01" 'Trying again in 10 seconds.'
     rm "$T/cut"
     until_ok 30 is pve01 tab_title "$IP_pve01"
+}
+
+@test "a proxy that answers for a host that is down is not a refusal (AC6, AC7)" {
+    host pve01 12
+    python3 "$E2E/proxy.py" "$IP_pve01" "$T/cut" "$T/port" 3>&- &
+    proxy=$!
+    until_ok 5 test -s "$T/port"
+    printf 'Match host %s\n  HostName 127.0.0.1\n  Port %s\n' "$IP_pve01" "$(cat "$T/port")" >> "$T/ssh_config"
+    open_sshl
+    until_ok 10 shows shell "$IP_pve01" '~#'
+    until_ok 10 shows command "$IP_pve01" 'Load average'
+    docker stop -t 1 "$ID_pve01"
+    for pane in shell command; do until_ok 25 shows "$pane" "$IP_pve01" 'Trying again in 10 seconds.'; done
+    docker start "$ID_pve01"
+    until_ok 45 shows shell "$IP_pve01" 'The earlier shell on pve01 has ended'
+    until_ok 45 shows command "$IP_pve01" 'Load average'
+}
+
+@test "a jump host whose name does not resolve for a while is not a refusal (AC7)" {
+    host jump 12
+    host pve01 12
+    printf 'Match host %s\n  ProxyJump root@bastion\nHost bastion\n  Include %s\n' "$IP_pve01" "$T/bastion" >> "$T/ssh_config"
+    echo "HostName $IP_jump" > "$T/bastion"
+    sed -i "\\|$IP_jump|d" "$SSHL_DIR_OVERRIDE/ips.cache"
+    open_sshl
+    until_ok 15 shows shell "$IP_pve01" '~#'
+    until_ok 15 shows command "$IP_pve01" 'Load average'
+    echo 'HostName bastion.invalid' > "$T/bastion"
+    on "$ID_pve01" pkill -f '^sshd: root'
+    for pane in shell command; do until_ok 25 shows "$pane" "$IP_pve01" 'Trying again in 10 seconds.'; done
+    # The reason, and nothing else that ssh logs.
+    shows shell "$IP_pve01" 'Could not resolve hostname bastion.invalid'
+    refute shows shell "$IP_pve01" debug1
+    echo "HostName $IP_jump" > "$T/bastion"
+    until_ok 45 shows shell "$IP_pve01" '~#'
+    until_ok 45 shows command "$IP_pve01" 'Load average'
+}
+
+@test "an account that had expired before the first connection gives the reason, also after Enter (w9)" {
+    host pve01 12
+    on "$ID_pve01" usermod -e 1 root
+    open_sshl
+    reasons() { text "$1" "$IP_pve01" | grep -c 'Your account has expired'; }
+    for pane in shell command; do
+        until_ok 10 shows "$pane" "$IP_pve01" 'Could not connect to pve01. The reason is above.'
+        is 1 reasons "$pane"
+        k send-text --match "$(pane "$pane" "$IP_pve01")" '\n'
+        until_ok 10 is 2 reasons "$pane"
+    done
+}
+
+@test "a first connection that drops before the host ran anything is not a host without tmux (AC7)" {
+    host pve01 12
+    on "$ID_pve01" sh -c 'cp /root/.bashrc /root/b; sed -i "1i touch /started; sleep 30" /root/.bashrc'
+    open_sshl
+    until_ok 10 on_quiet "$ID_pve01" test -e /started
+    until_ok 5 eval '(( $(on "$ID_pve01" pgrep -xc sleep) == 3 ))'
+    on "$ID_pve01" sh -c 'cp /root/b /root/.bashrc; pkill -f "^sshd: root"'
+    until_ok 10 on_quiet "$ID_pve01" tmux -L sshl list-clients -t main
+    until_ok 5 shows shell "$IP_pve01" '~#'
+    until_ok 10 shows command "$IP_pve01" 'Load average'
+    refute is 'NO TMUX: closing or dropping ends this shell' title "$IP_pve01"
+}
+
+@test "a device that runs only its right_cmd gets that pane back after a drop (AC7)" {
+    host router 12
+    on "$ID_router" sh -c "printf '#!/bin/sh\n[ \$# = 0 ] && exec sh\n[ \"\$2\" = htop ] && exec htop\nexit 1\n' > /bin/router; chmod +x /bin/router; echo /bin/router >> /etc/shells; usermod -s /bin/router root"
+    open_sshl
+    until_ok 15 is 'NO TMUX: closing or dropping ends this shell' title "$IP_router"
+    until_ok 10 shows command "$IP_router" 'Load average'
+    first="$(on "$ID_router" pgrep -x htop)"
+    on "$ID_router" pkill -f '^sshd: root'
+    until_ok 10 eval 'on_quiet "$ID_router" pgrep -x htop && refute is "$first" on "$ID_router" pgrep -x htop'
+    until_ok 5 shows shell "$IP_router" 'It has no tmux, so that shell and anything running in it has ended.'
 }
 
 @test "Ctrl+C, quick reconnects and typing do not end or reach a shell that is only out of reach (AC7, w10)" {

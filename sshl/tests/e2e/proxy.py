@@ -1,5 +1,6 @@
 # proxy.py <target ip> <cut> <port file>: passes connections on to sshd. While the
 # file <cut> exists, open connections are reset, and new ones after the server's banner.
+# While the host is down, it takes connections and closes them, as docker-proxy does.
 import os
 import select
 import socket
@@ -14,7 +15,12 @@ with open(port_file, 'w') as f:
 
 
 def serve(client):
-    sshd = socket.create_connection((ip, 22))
+    try:
+        sshd = socket.create_connection((ip, 22))
+    except OSError:
+        client.recv(999)    # Closing with data unread would send a reset.
+        client.close()
+        return
     new_in_cut = os.path.exists(cut)
     left = 600
     while True:
