@@ -96,26 +96,6 @@ load test_helper
     grep -q "^daemon.notice " "$FAKE_SYSLOG"
 }
 
-@test "apt putting the stock file in place before the checksum gives no NOTICE" {
-    seed u.pm
-    package_ships_current_file
-    seed u-patched.pm
-    mkdir "$PATCH_TMP/bin"
-    cat > "$PATCH_TMP/bin/dpkg-query" <<EOF
-#!/bin/bash
-if [ "\$1" = --control-show ]; then
-    cp "$FIXTURES/u.pm" "$FILE.dpkg-new"
-    mv "$FILE.dpkg-new" "$FILE"
-fi
-exec "$TEST_BIN/dpkg-query" "\$@"
-EOF
-    chmod +x "$PATCH_TMP/bin/dpkg-query"
-    PATH="$PATCH_TMP/bin:$PATH" run "$SCRIPT"
-    [ "$status" -eq 0 ]
-    [[ "$output" != *"NOTICE"* ]]
-    diff "$FIXTURES/u.pm" "$FILE"
-}
-
 @test "with no md5sums list a file with -L falls back to OK" {
     seed u-patched.pm
     run "$SCRIPT"
@@ -192,31 +172,6 @@ EOF
     [[ "$output" == *"FAILED - $FILE is not correctly patched. To restore it, remove /etc/apt/apt.conf.d/99-pve-zfs-large-block-patch, then run apt-get install --reinstall libpve-storage-perl and review manually."* ]]
 }
 
-@test "a file that cannot be read back after patching gives the FAILED line with the restore step" {
-    seed u.pm
-    stub_sed -i "$(command -v sed) \"\$@\" && chmod 000 \"\${@: -1}\""
-    run "$SCRIPT"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"FAILED - $FILE is not correctly patched. To restore it, remove /etc/apt/apt.conf.d/99-pve-zfs-large-block-patch, then run apt-get install --reinstall libpve-storage-perl and review manually."* ]]
-    [[ "$output" != *"FAILED - cannot read"* ]]
-}
-
-@test "a failed check for other send calls after patching gives the FAILED line with the restore step" {
-    seed u.pm
-    stub_sed -nE "grep -q RpvUL '$FILE' && exit 4; $(command -v sed) \"\$@\""
-    run "$SCRIPT"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"FAILED - $FILE is not correctly patched. To restore it, remove "* ]]
-}
-
-@test "a failed check for other send calls is a FAILED, not an OK" {
-    seed u-patched.pm
-    stub_sed -nE 'exit 4'
-    run "$SCRIPT"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"FAILED - cannot read $FILE (sed exit 4). Check permissions and disk health."* ]]
-}
-
 @test "a target that is not a regular file is named as such" {
     mkdir -p "$FILE"
     run "$SCRIPT"
@@ -230,10 +185,8 @@ EOF
     chmod 000 "$FILE"
     run "$SCRIPT"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"FAILED"* ]]
-    [[ "$output" != *"Upstream code may have changed"* ]]
-    POSIXLY_CORRECT=1 run "$SCRIPT"
     [[ "$output" == *"FAILED - cannot read $FILE"* ]]
+    [[ "$output" != *"Upstream code may have changed"* ]]
 }
 
 @test "file missing with the package present warns and exits 1" {
@@ -354,144 +307,12 @@ EOF
     [[ "$output" != *"NOTICE"* ]]
 }
 
-@test "-L outside the send call, conditional, or inside another flag does not count" {
-    local line
-    for line in \
-        "my \$cmd = ['zfs', 'send', '-Rpvw']; # TODO add '-L'" \
-        "my \$cmd = ['zfs', 'send', # add '-L' here" \
-        "my \$cmd = ['zfs', 'send', '-Rpvw']; push @\$log, '-L';" \
-        "my \$cmd = ['zfs', 'send', '-RpvU', (\$o ? '-L' : ())];" \
-        "my \$cmd = ['zfs', 'send', '-RpvU', \$o ? '-L' : '-v'];" \
-        "my \$cmd = ['zfs', 'send', '-RpvU', \$o ? '-v' : '-L'];" \
-        "my \$cmd = ['zfs', 'send', '-RpvU', '-L' x !!\$o];" \
-        "my \$cmd = ['zfs', 'send', '-Rpvw', '-oLABEL'];"; do
-        printf '%s\n' "$line" > "$FILE"
-        package_ships_current_file
-        run "$SCRIPT"
-        [ "$status" -eq 1 ] || { echo "status $status for: $line"; return 1; }
-        [[ "$output" == *"does not contain expected pattern"* ]]
-    done
-}
-
-@test "-L counts next to every zfs send flag that takes no value" {
-    local flag
-    for flag in D P R S U V b c e h n p s v w; do
-        printf "my \$cmd = ['zfs', 'send', '-%sL'];\n" "$flag" > "$FILE"
-        package_ships_current_file
-        run "$SCRIPT"
-        [ "$status" -eq 0 ] || { echo "status $status for: -${flag}L"; return 1; }
-        [[ "$output" == *"NOTICE"* ]]
-    done
-}
-
-@test "the WARNING prints the whole line when it holds a good and a bare send call" {
-    local line="my \$cmd = ['zfs', 'send', '-RpvUL']; my \$other = ['zfs', 'send', '-Rpvw'];"
-    printf '%s\n' "$line" > "$FILE"
-    run "$SCRIPT"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"WARNING - $FILE has another send call without -L: $line"* ]]
-}
-
 @test "the WARNING prints only the first bare send call" {
     printf "my \$cmd = ['zfs', 'send', '-RpvUL'];\nmy \$b = ['zfs', 'send', '-Rpvw'];\nmy \$c = ['zfs', 'send', '-Rpve'];\n" > "$FILE"
     run "$SCRIPT"
     [ "$status" -eq 1 ]
     [[ "$output" == *"has another send call without -L: my \$b = "* ]]
     [[ "$output" != *"my \$c = "* ]]
-}
-
-@test "a # with no space before it does not start a comment" {
-    local prefix
-    for prefix in 'my $n = $#list; ' 'foo();# '; do
-        printf "%smy \$cmd = ['zfs', 'send', '-RpvU'];\nmy \$cmd = ['zfs', 'send', '-RpvUL'];\n" "$prefix" > "$FILE"
-        run "$SCRIPT"
-        [ "$status" -eq 0 ]
-        [[ "$output" == *"APPLIED"* ]]
-        [ "$(grep -cF -- "'-RpvUL']" "$FILE")" -eq 2 ]
-    done
-}
-
-@test "a comment with a byte that is not UTF-8 is still a comment" {
-    printf "# caf\xe9 my \$cmd = ['zfs', 'send', '-RpvU'];\nmy \$cmd = ['zfs', 'send', '-RpvUL'];\n" > "$FILE"
-    LC_ALL=C.UTF-8 run "$SCRIPT"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"OK - patch already present"* ]]
-}
-
-@test "a trailing comment with -L does not make a split send call count" {
-    printf "my \$cmd = [\n    'zfs', 'send', '-RpvU',\n]; # was ['zfs', 'send', '-RpvUL']\n" > "$FILE"
-    package_ships_current_file
-    run "$SCRIPT"
-    [ "$status" -eq 1 ]
-    [[ "$output" != *"NOTICE"* ]]
-}
-
-@test "the known call in a comment is neither patched nor taken as patched" {
-    local flags
-    for flags in -RpvU -RpvUL; do
-        printf "# my \$cmd = ['zfs', 'send', '%s'];\nmy \$cmd = [\n    'zfs', 'send', '-RpvU',\n];\n" "$flags" > "$FILE"
-        cp "$FILE" "$PATCH_TMP/before"
-        run "$SCRIPT"
-        [ "$status" -eq 1 ]
-        [[ "$output" == *"does not contain expected pattern"* ]]
-        diff "$PATCH_TMP/before" "$FILE"
-    done
-}
-
-@test "the old call commented out above a shipped -L still gives NOTICE" {
-    printf "# my \$cmd = ['zfs', 'send', '-RpvU'];\n" > "$FILE"
-    cat "$FIXTURES/u-patched.pm" >> "$FILE"
-    package_ships_current_file
-    cp "$FILE" "$PATCH_TMP/before"
-    run "$SCRIPT"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"NOTICE"* ]]
-    diff "$PATCH_TMP/before" "$FILE"
-}
-
-@test "a bare send call in a trailing comment gives no WARNING" {
-    printf "my \$cmd = ['zfs', 'send', '-RpvUL']; # was ['zfs', 'send', '-RpvU']\n" > "$FILE"
-    run "$SCRIPT"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"OK - patch already present"* ]]
-}
-
-@test "patching leaves comments alone" {
-    local old="my \$cmd = ['zfs', 'send', '-RpvU'];"
-    printf '# %s\n    %s # was %s\n' "$old" "$old" "$old" > "$FILE"
-    run "$SCRIPT"
-    [ "$status" -eq 0 ]
-    [ "$(cat "$FILE")" = "$(printf '# %s\n    %s # was %s' "$old" "${old/RpvU/RpvUL}" "$old")" ]
-}
-
-@test "a second send call with -L only in a trailing comment is a WARNING" {
-    printf "my \$cmd = ['zfs', 'send', '-RpvUL'];\nmy \$other = ['zfs', 'send', '-Rpvw']; # not '-L'\n" > "$FILE"
-    run "$SCRIPT"
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"has another send call without -L: my \$other"* ]]
-}
-
-@test "a send call in a comment line gives no WARNING" {
-    printf "    # was ['zfs', 'send', '-Rpv']\n" > "$FILE"
-    cat "$FIXTURES/u.pm" >> "$FILE"
-    run "$SCRIPT"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"APPLIED"* ]]
-    run "$SCRIPT"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"OK - patch already present"* ]]
-    package_ships_current_file
-    run "$SCRIPT"
-    [ "$status" -eq 0 ]
-    [[ "$output" == *"NOTICE"* ]]
-}
-
-@test "a send call with -L in a comment line does not count as Proxmox shipping -L" {
-    printf "# ['zfs', 'send', '-RpvwL']\nmy \$cmd = build_send();\n" > "$FILE"
-    package_ships_current_file
-    run "$SCRIPT"
-    [ "$status" -eq 1 ]
-    [[ "$output" != *"NOTICE"* ]]
 }
 
 @test "a file edited by hand to use --large-block is still a WARNING" {

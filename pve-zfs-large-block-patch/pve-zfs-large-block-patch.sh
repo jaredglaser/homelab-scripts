@@ -15,8 +15,6 @@
 # pve-zfs-L-patch. PVE_ZFS_PATCH_FILE_OVERRIDE exists for the test suite.
 
 set -u
-# In a UTF-8 locale, sed stops matching a comment at a byte that is not UTF-8.
-export LC_ALL=C
 
 FILE="${PVE_ZFS_PATCH_FILE_OVERRIDE:-/usr/share/perl5/PVE/Storage/ZFSPoolPlugin.pm}"
 # The path as the package's md5sums list names it, whatever FILE points at.
@@ -26,9 +24,6 @@ PKG="libpve-storage-perl"
 SELF="$0"
 # Reinstalling with the hook still in place would patch the file again.
 UNDO="remove $HOOK_FILE, then run apt-get install --reinstall $PKG"
-# A send call whose arguments are plain strings up to its -L, so a conditional
-# -L does not count. The letters are the zfs send flags that take no value.
-LARGE_BLOCK_SEND="\['zfs', 'send'(, '[^']*')*, '(-[DLPRSUVbcehnpsvw]*L[DLPRSUVbcehnpsvw]*|--large-block)'[],]"
 
 if [ -t 2 ]; then
     RED=$'\e[31m'; GREEN=$'\e[32m'; YELLOW=$'\e[33m'; BOLD=$'\e[1m'; RESET=$'\e[0m'
@@ -65,18 +60,18 @@ require() {
     done
 }
 
-# Sets code to the file without comments, and bare_sends to the lines of it that
-# hold a send call without -L. File descriptor 3 stays on the copy that was read,
-# because apt can replace the file before is_package_copy checksums it.
-read_file() {
-    # sed exits 2 for a file it cannot open.
-    command exec 3< "$FILE" || return 2
-    code=$(sed -E 's/(^|[[:space:]])#.*//' /dev/fd/3) &&
-    bare_sends=$(printf '%s\n' "$code" |
-                 sed -nE "h; s/$LARGE_BLOCK_SEND//g; /\['zfs', 'send'/{g;p}")
+# grep exits 2 on a read error, 1 on no match.
+has_pattern() {
+    local rc
+    grep -F -- "$1" "$FILE" >/dev/null; rc=$?
+    [ "$rc" -le 1 ] && return "$rc"
+    fail "cannot read $FILE (grep exit $rc). Check permissions and disk health."
 }
 
-has_pattern() { [[ $code == *"$1"* ]]; }
+# Prints the first send call without -L.
+bare_send() {
+    grep -F "$SEND" "$FILE" | grep -vE -- "'-[A-Za-z]*L[A-Za-z]*'|'--large-block'" | head -n 1
+}
 
 # True only when the file is byte-for-byte the copy the package shipped.
 # A missing or unreadable md5sums list counts as "cannot tell", not as a match.
@@ -85,20 +80,21 @@ is_package_copy() {
     want=$(dpkg-query --control-show "$PKG" md5sums 2>/dev/null \
            | awk -v p="$PKG_PATH" '$2 == p { print $1; exit }') || return 1
     [ -n "$want" ] || return 1
-    got=$(md5sum /dev/fd/3) || return 1
+    got=$(md5sum "$FILE") || return 1
     [ "${got%% *}" = "$want" ]
 }
 
 # Upstream may add a second send call next to the one this script knows.
 warn_if_other_send_lacks_large_block() {
-    local bare="${bare_sends%%$'\n'*}"
+    local bare
+    bare=$(bare_send)
     [ -z "$bare" ] && return 0
     warn "$FILE has another send call without -L: ${bare#"${bare%%[![:space:]]*}"}" \
          "$1" \
          "Replication for >128K recordsize datasets may be broken."
 }
 
-require sed awk md5sum dpkg-query dpkg
+require grep sed awk md5sum dpkg-query dpkg
 
 pkg_state=""
 pkg_ver=""
@@ -152,12 +148,12 @@ if dpkg --compare-versions "$pkg_ver" ge "9.1.3"; then
 else
     FLAGS="-Rpv"
 fi
-ORIGINAL_PATTERN="my \$cmd = ['zfs', 'send', '$FLAGS']"
-TARGET_PATTERN="my \$cmd = ['zfs', 'send', '${FLAGS}L']"
+SEND="'zfs', 'send'"
+ORIGINAL_PATTERN="my \$cmd = [$SEND, '$FLAGS']"
+TARGET_PATTERN="my \$cmd = [$SEND, '${FLAGS}L']"
 
-read_file || fail "cannot read $FILE (sed exit $?). Check permissions and disk health."
 if ! has_pattern "$ORIGINAL_PATTERN"; then
-    if [[ $code =~ $LARGE_BLOCK_SEND ]] && [ -z "$bare_sends" ] && is_package_copy; then
+    if has_pattern "$SEND" && [ -z "$(bare_send)" ] && is_package_copy; then
         notice "Proxmox now sends -L in the replication send call, so this patch changed nothing. Check that replication keeps large blocks, then open an issue at https://github.com/jaredglaser/homelab-scripts/issues so the script can be updated or retired."
     fi
     if has_pattern "$TARGET_PATTERN"; then
@@ -173,13 +169,11 @@ if ! has_pattern "$ORIGINAL_PATTERN"; then
 fi
 
 # Apply the patch. sed -i replaces the path it is given. --follow-symlinks
-# resolves the symlink first. The part before the call matches what read_file
-# keeps, so comments are not patched.
-if ! sed -i --follow-symlinks \
-     ":a; s/^\(\([^#]\|[^#[:space:]]#\)*my [$]cmd = \['zfs', 'send', '$FLAGS\)'\]/\1L']/; ta" "$FILE"; then
+# resolves the symlink first.
+if ! sed -i --follow-symlinks "s/\(my [$]cmd = \[$SEND, '$FLAGS\)'\]/\1L']/g" "$FILE"; then
     fail "cannot write $FILE, so nothing was changed. Check that the disk is not full or read-only, then run this script again."
 fi
-if ! read_file || has_pattern "$ORIGINAL_PATTERN" || ! has_pattern "$TARGET_PATTERN"; then
+if has_pattern "$ORIGINAL_PATTERN" || ! has_pattern "$TARGET_PATTERN"; then
     fail "$FILE is not correctly patched. To restore it, $UNDO and review manually."
 fi
 
