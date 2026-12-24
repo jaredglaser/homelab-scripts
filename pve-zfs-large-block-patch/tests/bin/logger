@@ -1,3 +1,11 @@
 #!/usr/bin/env bash
-# Fake logger for tests. Appends the message so the syslog path can be asserted.
-printf '%s\n' "${*: -1}" >> "${FAKE_SYSLOG:-/dev/null}"
+# Fake logger for tests. Appends "<priority> <message>" so the syslog path and
+# its level can both be asserted.
+prio=user.notice
+while [[ $# -gt 1 ]]; do
+    case "$1" in
+        -p) prio="$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+printf '%s %s\n' "$prio" "${1:-}" >> "${FAKE_SYSLOG:-/dev/null}"
