@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# "Finds" the addresses listed in the test's found file.
+sed 's|.*|Host: & ()\tPorts: 22/open/tcp//ssh///|' "$E2E_DIR/found"

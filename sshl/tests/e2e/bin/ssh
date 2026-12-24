@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# batch_config, when a test has made one, is for the logins that nobody watches.
+if [[ -e "$E2E_DIR/batch_config" && "$*" == *BatchMode=yes* ]]; then
+    exec /usr/bin/ssh -F "$E2E_DIR/batch_config" -o UserKnownHostsFile="$E2E_DIR/known_hosts" "$@"
+fi
+exec /usr/bin/ssh -F "$E2E_DIR/ssh_config" "$@"

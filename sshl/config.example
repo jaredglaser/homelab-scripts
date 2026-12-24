@@ -1,35 +1,30 @@
 # sshl config
 
-# Subnet to scan for live hosts (CIDR notation)
+# Subnet to scan for hosts: 10.1.0.0/16, or a range such as 10.1.0-3.1-254
 subnet=10.1.0.0/16
 
-# Tmux session name
-session_name=homelab
-
-# Terminal emulator to launch (KDE default)
-terminal=konsole
-
-# Default SSH username (used when no per-host override)
+# SSH user, unless a host has its own
 default_user=root
 
-# Default commands run in each window.
-# Substitutions: {ip} {user} {hostname}
-# NOTE: the right pane must SSH too. A bare `htop` would run locally.
-# `ssh -t` allocates a pseudo-TTY which interactive TUIs like htop need.
-left_cmd=ssh {user}@{ip}
+# Command in the right pane. {ip}, {user} and {hostname} are filled in.
+# It has to use ssh itself: a bare `htop` would run on your PC.
+# `ssh -t` gives the terminal that programs such as htop need.
 right_cmd=ssh -t {user}@{ip} htop
 
-# Pane layout applied to each host window.
-# Options: even-horizontal | even-vertical | main-horizontal | main-vertical | tiled
-layout=even-horizontal
+# The left pane is a shell inside tmux on the host. A left_cmd replaces it and
+# runs exactly as written, without tmux:
+# left_cmd=mosh {user}@{ip}
 
-# Per-host overrides (optional). Keys:
-#   host.<ip>.user       override SSH username
-#   host.<ip>.name       override tab name (otherwise reverse DNS, then IP)
-#   host.<ip>.left_cmd   override left-pane command for this host
-#   host.<ip>.right_cmd  override right-pane command for this host
+# side-by-side, the default, or stacked
+# layout=stacked
+
+# Per host (optional):
+#   host.<ip>.user       SSH user
+#   host.<ip>.name       tab name, otherwise the host's own name, then its address
+#   host.<ip>.left_cmd   command in the left pane, instead of the shell in tmux
+#   host.<ip>.right_cmd  command in the right pane
 #
 # Examples:
 # host.192.168.1.10.user=admin
 # host.192.168.1.10.name=webserver
-# host.192.168.1.20.right_cmd=btop
+# host.192.168.1.20.right_cmd=ssh -t {user}@{ip} btop
