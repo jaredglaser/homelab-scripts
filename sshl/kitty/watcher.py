@@ -1,11 +1,17 @@
-# Saves the tab order to ips.cache when a tab moves.
+# Saves the tab order to ips.cache when a tab moves, and closes a way for a
+# host to open tabs.
 import fcntl
 import os
 import sys
 
 from kitty.fast_data_types import add_timer
+from kitty.window import Window
 
 saved = None
+
+# With this escape code a program on a host opens your editor in a new tab, on a
+# file of its own. kitty has no setting for it, and allow_remote_control does not cover it.
+Window.handle_remote_edit = lambda self, msg: None
 
 
 def host_of(tab):

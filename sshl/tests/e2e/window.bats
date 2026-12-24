@@ -159,6 +159,7 @@ on_host() { docker exec -i "$1" sh -c 'cat > /x'; }
     before="$(tabs)" count="$(windows)"
     for host in pve01 pve02; do
         ip="IP_$host" id="ID_$host"
+        docker cp -q "$(readlink -f "$(command -v kitten)")" "${!id}:/usr/bin/kitten"
         on_host "${!id}" <<'E'
 send() {
     printf '\033P@kitty-%s\033\\' "$1"
@@ -172,6 +173,9 @@ send 'clone|0:pid=1,shell=c2g=,a=LS10eXBlPXRhYg=='
 send 'clone|'
 # Asks for what is on the PC's clipboard.
 printf '\033]52;c;?\007'
+# Opens a tab with an editor where it can. With --hold a shell of the PC follows it.
+echo hello > /note
+timeout --foreground 3 kitten edit-in-kitty --type=tab --title hacked --hold /note
 # A forged mark of sshl's own, and a title.
 printf '\033]1337;SetUserVar=SSHL_HOST=MQ==\007\033]2;hacked\007'
 clear
@@ -181,13 +185,14 @@ E
         until_ok 15 shows shell "${!ip}" all-read
         [[ "$(tabs)" == "$before" && "$(windows)" == "$count" ]]
     done
-    refute grep -q hacked <(k ls | grep '"title"')
+    refute grep -qE 'hacked|/note' <(k ls | grep -E '"title"|note')
 }
 
-@test "a program on a host cannot open the editor of the PC (AC15)" {
+@test "the editor of the PC stays closed to a host even if kitty renames its handler (AC15)" {
     printf '#!/bin/sh\ntouch %s/edited\nsleep 60\n' "$T" > "$T/ed"
     chmod +x "$T/ed"
     export EDITOR="$T/ed" VISUAL="$T/ed"
+    sed -i '/^Window.handle_remote_edit/d' "$SSHL/kitty/watcher.py"
     host pve01 13 'rm /usr/bin/tmux'
     open_sshl
     until_ok 10 shows shell "$IP_pve01" '~#'
