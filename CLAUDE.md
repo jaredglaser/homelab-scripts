@@ -68,6 +68,6 @@ Two scripts have bats-core suites, both run from the repo root:
 
 - `bats sshl/tests/` gives each test its own home, state and data folders and puts stand-ins for `kitty`, `ssh`, `nmap` and `fzf` on PATH, so it cannot reach a real host or your own config.
 - `bats --jobs 4 sshl/tests/e2e/` drives the real kitty on a virtual display against sshd in Docker containers. `ssh` is a wrapper that reads only the test's own config and key. It needs kitty 0.51, Docker, `Xvfb`, `xdotool`, `xclip`, ImageMagick and GNU `parallel`, and the images from `sshl/tests/e2e/images.sh`.
-- `bats pve-zfs-large-block-patch/tests/` points the script at a temp directory through its `PVE_ZFS_PATCH_*_OVERRIDE` variables and stubs `dpkg-query` and `logger` on PATH. The script falls back to the real `/usr/share/perl5` path when those variables are empty, so `setup()` confirms `mktemp -d` worked before exporting them.
+- `bats pve-zfs-large-block-patch/tests/` points the script at a temp directory through its `PVE_ZFS_PATCH_FILE_OVERRIDE` variable and stubs `dpkg-query` and `logger` on PATH. The script falls back to the real `/usr/share/perl5` path when that variable is empty, so `setup()` confirms `mktemp -d` worked before exporting it.
 
 Before adding tests to other scripts, consider blast radius: scripts that could cause real damage (data loss, network changes, service disruption) are higher priority than easily-recovered ones.
